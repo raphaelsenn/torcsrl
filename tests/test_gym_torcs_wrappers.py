@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from gym_torcs import HistoryWrapper, TimedTrackSelectionWrapper, TrackSpec
+from gym_torcs import HistoryWrapper, PrioTrackWrapper, TimedTrackSelectionWrapper, TrackSpec
 from tests.conftest import ACTION_DIM, OBS_DIM, FakeEnv
 
 TRACKS = [TrackSpec("alpine-1"), TrackSpec("forza"), TrackSpec("aalborg")]
@@ -86,3 +86,79 @@ class TestTimedTrackSelectionWrapper:
     def test_needs_a_positive_switch_interval(self) -> None:
         with pytest.raises(ValueError):
             TimedTrackSelectionWrapper(FakeEnv(), TRACKS, switch_every_steps=0)
+
+
+class FailingEnv(FakeEnv):
+    """Terminates every step on aalborg and never on the other tracks."""
+
+    track: TrackSpec | None = None
+
+    def reset(self, *, seed=None, options=None):
+        self.track = (options or {}).get("track", self.track)
+        return super().reset(seed=seed, options=options)
+
+    def step(self, action):
+        obs, reward, _, _, info = super().step(action)
+        return obs, reward, self.track == TRACKS[2], False, info
+
+
+def drive_blocks(env: PrioTrackWrapper, n_blocks: int) -> list[int]:
+    """Drive n_blocks blocks and return the index of the track selected for each."""
+    env.reset(seed=0)
+    selected = []
+    for _ in range(n_blocks):
+        env.reset()
+        selected.append(env.track_idx)
+        for _ in range(env.switch_every_steps):
+            env.step(np.zeros(ACTION_DIM))
+    return selected
+
+
+class TestPrioTrackWrapper:
+    def test_drives_every_track_once_first(self) -> None:
+        env = PrioTrackWrapper(FailingEnv(), TRACKS, switch_every_steps=2)
+        assert drive_blocks(env, 3) == [0, 1, 2]
+
+    def test_keeps_the_track_until_enough_steps_were_driven(self) -> None:
+        env = PrioTrackWrapper(FailingEnv(), TRACKS, switch_every_steps=10)
+        env.reset()
+        env.step(np.zeros(ACTION_DIM))
+        _, info = env.reset()
+        assert env.track_idx == 0
+        assert "track" not in info["options"]
+
+    def test_prefers_tracks_with_failures_but_keeps_the_others(self) -> None:
+        env = PrioTrackWrapper(FailingEnv(), TRACKS, switch_every_steps=2)
+        selected = drive_blocks(env, 303)[3:]
+
+        assert env.scores == pytest.approx([0.0, 0.0, 1.0])
+        assert env.probabilities() == pytest.approx([1 / 6, 1 / 6, 2 / 3])
+        shares = np.bincount(selected, minlength=3) / 300
+        assert shares == pytest.approx([1 / 6, 1 / 6, 2 / 3], abs=0.1)
+
+    def test_is_uniform_without_failures(self) -> None:
+        env = PrioTrackWrapper(FailingEnv(), TRACKS[:2], switch_every_steps=1)
+        drive_blocks(env, 4)
+        assert env.probabilities() == pytest.approx([0.5, 0.5])
+
+    def test_score_is_a_moving_average(self) -> None:
+        env = PrioTrackWrapper(FailingEnv(), TRACKS[:1], switch_every_steps=2, ema=0.25)
+        env.reset()
+        for failures in (2, 0):
+            env._steps_on_track, env._failures_on_track = 2, failures
+            env.reset()
+        assert env.scores[0] == pytest.approx(0.75)
+
+    def test_same_seed_selects_the_same_tracks(self) -> None:
+        runs = []
+        for _ in range(2):
+            env = PrioTrackWrapper(FailingEnv(), TRACKS, switch_every_steps=2)
+            runs.append(drive_blocks(env, 30))
+        assert runs[0] == runs[1]
+
+    @pytest.mark.parametrize("kwargs", [
+        {"tracks": []}, {"switch_every_steps": 0}, {"uniform_share": 1.5}, {"ema": 0.0},
+    ])
+    def test_rejects_invalid_arguments(self, kwargs) -> None:
+        with pytest.raises(ValueError):
+            PrioTrackWrapper(FakeEnv(), **{"tracks": TRACKS, "switch_every_steps": 10, **kwargs})

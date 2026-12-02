@@ -40,6 +40,95 @@ class TimedTrackSelectionWrapper(gym.Wrapper):
         return self.env.step(action)
 
 
+class PrioTrackWrapper(gym.Wrapper):
+    """Every ``switch_every_steps`` steps, sample a new track, preferring tracks the agent fails on.
+
+    Each track is first driven once, in order. Then track i is drawn with probability
+
+        p_i = uniform_share / N + (1 - uniform_share) * score_i / sum(scores)
+
+    The score is a moving average of the failure rate (terminations per step) on the track:
+
+        score = (1 - ema) * score + ema * failure_rate
+
+    A higher ``uniform_share`` visits easy tracks more often. A higher ``ema`` reacts faster
+    to new results but is noisier.
+
+    A running episode is never interrupted; the switch happens on the next reset.
+    """
+
+    def __init__(
+        self,
+        env: gym.Env,
+        tracks: Iterable[TrackSpec],
+        switch_every_steps: int,
+        uniform_share: float = 0.5,
+        ema: float = 0.5,
+    ) -> None:
+        super().__init__(env)
+        self.tracks = tuple(tracks)
+        if not self.tracks:
+            raise ValueError("At least one track is required.")
+        if switch_every_steps <= 0:
+            raise ValueError("switch_every_steps must be positive.")
+        if not 0.0 <= uniform_share <= 1.0:
+            raise ValueError("uniform_share must be in [0, 1].")
+        if not 0.0 < ema <= 1.0:
+            raise ValueError("ema must be in (0, 1].")
+
+        self.switch_every_steps = switch_every_steps
+        self.uniform_share = uniform_share
+        self.ema = ema
+        self.track_idx = -1
+        self.scores = np.full(len(self.tracks), np.nan)     # nan = not driven yet
+        self._rng = np.random.default_rng()
+        self._steps_on_track = 0
+        self._failures_on_track = 0
+
+    def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None):
+        if seed is not None:
+            self._rng = np.random.default_rng(seed)
+
+        options = dict(options or {})
+        if self.track_idx < 0:
+            options["track"] = self._select_track()
+        elif self._steps_on_track >= self.switch_every_steps:
+            self._update_score()
+            options["track"] = self._select_track()
+        return self.env.reset(seed=seed, options=options)
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        self._steps_on_track += 1
+        self._failures_on_track += int(terminated)
+        return obs, reward, terminated, truncated, info
+
+    def probabilities(self) -> np.ndarray:
+        """Chance of each track to be drawn next. Only valid once every track has a score."""
+        uniform = np.full(len(self.tracks), 1.0 / len(self.tracks))
+        total = self.scores.sum()
+        if total == 0.0:    # no failures anywhere
+            return uniform
+        return self.uniform_share * uniform + (1.0 - self.uniform_share) * self.scores / total
+
+    def _update_score(self) -> None:
+        failure_rate = self._failures_on_track / self._steps_on_track
+        score = self.scores[self.track_idx]
+        if np.isnan(score):
+            score = failure_rate
+        self.scores[self.track_idx] = (1.0 - self.ema) * score + self.ema * failure_rate
+
+    def _select_track(self) -> TrackSpec:
+        not_driven = np.flatnonzero(np.isnan(self.scores))
+        if not_driven.size > 0:
+            self.track_idx = int(not_driven[0])
+        else:
+            self.track_idx = int(self._rng.choice(len(self.tracks), p=self.probabilities()))
+        self._steps_on_track = 0
+        self._failures_on_track = 0
+        return self.tracks[self.track_idx]
+
+
 class ActionRepeatWrapper(gym.Wrapper):
     """Repeat each action ``repeats`` times and sum the rewards (TORCS runs at 50 Hz, so 2 -> 25 Hz).
 
