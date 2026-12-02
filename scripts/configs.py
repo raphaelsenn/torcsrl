@@ -3,7 +3,7 @@
 import gymnasium as gym
 
 from gym_torcs import ActionRepeatWrapper, HistoryWrapper, TimedTrackSelectionWrapper, TorcsEnv, TrackSpec
-from torcsrl import DDPG, SAC, TD3, TD7, NStepDDPG, NStepSAC, NStepTD3
+from torcsrl import DDPG, SAC, TD3, TD7
 
 
 # Training tracks ordered by difficulty (NOTE: difficulty = my own experience playing TORCS :D)
@@ -49,24 +49,20 @@ COMMON = {
     "buffer_start_size": 25_000,    # Warmup steps on training track
     "warmup": "expert_noisy",       # Warmup policy; "random", "expert" (tita) or "expert_noisy" (tita + gaussian noise)
     "batch_size": 256,
-    "save_every": 10_000,
-    "eval_every": 10_000,
+    "save_every": 50_000,
+    "eval_every": 50_000,
 }
 
 TD_STYLE = {"exploration_noise": 0.1, "policy_delay": 2}
-ONE_STEP = {"tau_polyak": 0.005}
-N_STEP = {"n_steps": 3, "tau_polyak": 0.005}
+SOFT_TARGET = {"tau_polyak": 0.005}
 MLP = {"ac_kwargs": {"h1_dim": 512, "h2_dim": 512}}
 SAC_MLP = {"lr_alpha": 3e-4, "ac_kwargs": {"h1_dim": 512, "h2_dim": 512}}
 
 ALGORITHMS = {
-    "ddpg": (DDPG, {**COMMON, **TD_STYLE, **ONE_STEP, **MLP}),
-    "nstepddpg": (NStepDDPG, {**COMMON, **TD_STYLE, **N_STEP, **MLP}),
-    "td3": (TD3, {**COMMON, **TD_STYLE, **ONE_STEP, **MLP}),
-    "nsteptd3": (NStepTD3, {**COMMON, **TD_STYLE, **N_STEP, **MLP}),
-    "sac": (SAC, {**COMMON, **ONE_STEP, **SAC_MLP}),
-    "nstepsac": (NStepSAC, {**COMMON, **N_STEP, **SAC_MLP}),
-    "td7": (TD7, {**COMMON, **TD_STYLE, "lr_encoder": 3e-4, "ac_kwargs": {"hidden_dim": 256, "zs_dim": 256}}),
+    "ddpg": (DDPG, {**COMMON, **TD_STYLE, **SOFT_TARGET, **MLP}),
+    "td3": (TD3, {**COMMON, **TD_STYLE, **SOFT_TARGET, **MLP}),
+    "sac": (SAC, {**COMMON, **SOFT_TARGET, **SAC_MLP}),
+    "td7": (TD7, {**COMMON, **TD_STYLE, "lr_encoder": 3e-4, "lap_alpha": 0.4, "ac_kwargs": {"hidden_dim": 512, "zs_dim": 256}}),
 }
 
 

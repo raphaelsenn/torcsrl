@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from gym_torcs.constants import TRACK_SENSOR_ANGLES
 
 BUFFER_SIZE = 2**17
+HANDSHAKE_RETRY_DELAY = 0.01
+IP_RECVERR = 11     # Linux socket option, not exported by the socket module
 
 logger = logging.getLogger(__name__)
 
@@ -59,15 +61,25 @@ class TorcsClient:
         angles = " ".join(str(a) for a in TRACK_SENSOR_ANGLES)
         handshake = f"SCR(init {angles})".encode()
 
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            self.sock.sendto(handshake, self.address)
-            try:
-                data, _ = self.sock.recvfrom(BUFFER_SIZE)
-            except socket.timeout:
-                continue
-            if b"***identified***" in data:
-                return
+        # With IP_RECVERR a handshake sent before TORCS opened its port fails at once, so it can be
+        # resent quickly. Do not just resend on a short timeout: TORCS would read a duplicate
+        # handshake as the first action, and every later action would be one step late.
+        self.sock.setsockopt(socket.IPPROTO_IP, IP_RECVERR, 1)
+        try:
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                try:
+                    self.sock.sendto(handshake, self.address)
+                    data, _ = self.sock.recvfrom(BUFFER_SIZE)
+                except ConnectionRefusedError:
+                    time.sleep(HANDSHAKE_RETRY_DELAY)
+                    continue
+                except socket.timeout:
+                    continue
+                if b"***identified***" in data:
+                    return
+        finally:
+            self.sock.setsockopt(socket.IPPROTO_IP, IP_RECVERR, 0)
 
         raise TimeoutError(f"No SCR server answered on {self.address[0]}:{self.address[1]}.")
 

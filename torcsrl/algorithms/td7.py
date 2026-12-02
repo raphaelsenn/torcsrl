@@ -1,5 +1,6 @@
 from typing import Dict, Any
 
+import os
 import copy
 import torch
 import torch.nn.functional as F
@@ -115,6 +116,16 @@ class TD7(OffPolicyAlgorithm):
             action = action.clamp(self.action_low_torch, self.action_high_torch)
 
         return action
+
+    def checkpoint_dir(self) -> str:
+        # Include the TD7-specific hyperparameters so runs with different settings don't overwrite each other.
+        run_name = (
+            f"td7-lr_pi{self.lr_actor}-lr_q{self.lr_critic}-alpha{self.lap_alpha}"
+            f"-h{self.actor.l1.out_features}-zs{self.encoder.zs3.out_features}-seed{self.seed}"
+        )
+        save_dir = os.path.join("checkpoints", "td7", run_name)
+        os.makedirs(save_dir, exist_ok=True)
+        return save_dir
 
     def checkpoint_networks(self) -> dict[str, torch.nn.Module]:
         # act() needs the fixed encoder's zs, so it must be saved along with the actor.

@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 # Menu path from the TORCS start screen to "New Race" of the practice race.
 GUI_START_KEYS = ("Return", "Return", "Up", "Up", "Return", "Return")
-GUI_MENU_DELAY = 2.0
+GUI_MENU_DELAY = 3.0
 GUI_KEY_DELAY = 0.1
 
 RACE_TEMPLATE = """\
@@ -139,7 +139,7 @@ class TorcsServer:
         executable: str = DEFAULT_TORCS_EXECUTABLE,
         gui: bool = False,
         window_size: tuple[int, int] | None = None,
-        startup_sleep: float = 1.0,
+        startup_sleep: float = 0.0,
         client_timeout_us: int = CLIENT_TIMEOUT_US,
         verbose: bool = False,
     ) -> None:

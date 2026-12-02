@@ -61,7 +61,7 @@ class TorcsEnv(gym.Env):
         racing_line_dir: Folder with one racing line CSV per track, used for the
             curvature features and random starts. Without a CSV, tita's own curvature
             estimate is used and random starts are off.
-        startup_sleep: Seconds to wait after starting TORCS before connecting.
+        startup_sleep: Extra seconds to wait after starting TORCS before connecting.
         verbose: Show the TORCS output.
     """
 
@@ -85,7 +85,7 @@ class TorcsEnv(gym.Env):
         stall_reward: float = STALL_REWARD,
         executable: str = DEFAULT_TORCS_EXECUTABLE,
         racing_line_dir: str | Path = RACING_LINE_DIR,
-        startup_sleep: float = 1.0,
+        startup_sleep: float = 0.0,
         verbose: bool = False,
     ) -> None:
         if render_mode not in (None, "human"):

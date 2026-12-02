@@ -28,7 +28,9 @@ class LapReplayBuffer(BufferBase):
             device: str = "cpu"
     ) -> None:
         super().__init__(obs_dim, action_dim, capacity, batch_size, device)
-        self.priorities = np.zeros_like(self.rewards)
+        # Kept on the device: sampling takes a cumsum over all priorities every gradient step,
+        # and copying a numpy array of up to `capacity` floats to the device each time is slow.
+        self.priorities = torch.zeros(capacity, dtype=torch.float32, device=self.device)
         self.max_priority = 1.0
 
     def push(
@@ -58,9 +60,11 @@ class LapReplayBuffer(BufferBase):
         )
         batch_size = min(self.size, self.batch_size)
 
-        csum = torch.cumsum(torch.as_tensor(self.priorities[:self.size], dtype=torch.float32, device=self.device), 0)
+        csum = torch.cumsum(self.priorities[:self.size], 0)
         val = torch.rand(size=(batch_size,), device=self.device) * csum[-1]
-        self.indices = torch.searchsorted(csum, val).cpu().numpy()
+        # Float rounding in the cumsum can push searchsorted one past the end
+        self.indices_t = torch.searchsorted(csum, val).clamp_(max=self.size - 1)
+        self.indices = self.indices_t.cpu().numpy()
         
         obs_bt = torch.as_tensor(self.obs[self.indices], dtype=torch.float32, device=self.device)
         actions_bt = torch.as_tensor(self.actions[self.indices], dtype=torch.float32, device=self.device)
@@ -71,13 +75,11 @@ class LapReplayBuffer(BufferBase):
         return obs_bt, actions_bt, rewards_bt, obs_next_bt, dones_bt
     
     def update_priorities(self, priorities: torch.Tensor | np.ndarray) -> None:
-        if isinstance(priorities, torch.Tensor):
-            priorities = priorities.view(-1).detach().cpu().numpy()
-        else:
-            priorities = np.asarray(priorities).reshape(-1)
+        priorities = torch.as_tensor(priorities, dtype=torch.float32, device=self.device).detach().view(-1)
 
-        self.priorities[self.indices] = priorities
-        self.max_priority = max(float(self.priorities.max()), self.max_priority)
+        self.priorities[self.indices_t] = priorities
+        # Only the batch's priorities changed, so the running max only needs those (as in the TD7 reference).
+        self.max_priority = max(float(priorities.max()), self.max_priority)
 
-    def reset_max_priority(self):
+    def reset_max_priority(self) -> None:
         self.max_priority = float(self.priorities[:self.size].max())
