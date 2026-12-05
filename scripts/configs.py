@@ -2,7 +2,7 @@
 
 import gymnasium as gym
 
-from gym_torcs import ActionRepeatWrapper, HistoryWrapper, PrioTrackWrapper, TimedTrackSelectionWrapper, TorcsEnv, TrackSpec
+from gym_torcs import ActionRepeatWrapper, HistoryWrapper, TimedTrackSelectionWrapper, TorcsEnv, TrackSpec
 from torcsrl import DDPG, SAC, TD3, TD7
 
 
@@ -20,10 +20,10 @@ VAL_TRACKS = [TrackSpec(name) for name in [
 ]]
 
 # Repeat actions for this many steps
-# ACTION_REPEAT = 2 reduces TORCS at 50Hz to 25Hz
-ACTION_REPEAT = 2
+# ACTION_REPEAT = 4 reduces TORCS at 50Hz to 12.5Hz
+ACTION_REPEAT = 4
 
-# NOTE: TORCS runs now at 25 Hz (ACTION_REPEAT = 2)
+# NOTE: TORCS runs now at 12.5 Hz (ACTION_REPEAT = 4)
 # A history helps ensure the markov property.
 # For automonous driving/racing read this:
 # https://medium.com/data-science/learning-to-drive-smoothly-in-minutes-450a7cdb35f4
@@ -35,9 +35,6 @@ HISTORY_ACT = 3
 # 50k or 62.5k steps may also work good
 TRAIN_SWITCH_EVERY_STEPS = 25_000
 
-# Share of the track sampling that is uniform, the rest follows the failure rate per track
-TRAIN_UNIFORM_SHARE = 0.5
-
 # Probability that the agent starts somewhere on the lap instead of the start position
 # NOTE: This parameter really speeds training time!!!
 # NOTE: Validation always starts on the grid!
@@ -47,13 +44,13 @@ TRAIN_RANDOM_START = 0.5
 COMMON = {
     "lr_actor": 3e-4,
     "lr_critic": 3e-4,
-    "gamma": 0.994,                 # Horizon = 1 / (1 - gamma) = ~167 steps at 25 Hz = ~6.67s
+    "gamma": 0.99,                  # Horizon = 1 / (1 - gamma) = ~100 steps at 12.5 Hz = ~8s
     "buffer_size": 5_000_000,
     "buffer_start_size": 50_000,    # Warmup steps on training track
     "warmup": "expert_noisy",       # Warmup policy; "random", "expert" (tita) or "expert_noisy" (tita + gaussian noise)
     "batch_size": 256,
-    "save_every": 50_000,
-    "eval_every": 50_000,
+    "save_every": 10_000,
+    "eval_every": 10_000,
 }
 
 TD_STYLE = {"exploration_noise": 0.1, "policy_delay": 2}
@@ -75,11 +72,9 @@ def wrap_env(env: gym.Env) -> gym.Env:
 
 
 def make_train_env(tracks: list[TrackSpec], **env_kwargs) -> gym.Env:
-    """Wrapped TorcsEnv that prefers tracks with many failures, switching every `TRAIN_SWITCH_EVERY_STEPS` steps."""
+    """Wrapped TorcsEnv that cycles through `tracks`, switching every `TRAIN_SWITCH_EVERY_STEPS` steps."""
     env = wrap_env(TorcsEnv(track=tracks[0], random_start=TRAIN_RANDOM_START, **env_kwargs))
-    return PrioTrackWrapper(
-        env, tracks, switch_every_steps=TRAIN_SWITCH_EVERY_STEPS, uniform_share=TRAIN_UNIFORM_SHARE,
-    )
+    return TimedTrackSelectionWrapper(env, tracks, switch_every_steps=TRAIN_SWITCH_EVERY_STEPS)
 
 
 def make_val_env(tracks: list[TrackSpec], **env_kwargs) -> gym.Env:
