@@ -1,103 +1,82 @@
 import numpy as np
+import pytest
+from gymnasium.wrappers import RecordEpisodeStatistics
 
 from gym_torcs import (
     ActionRepeatWrapper,
     HistoryWrapper,
-    PrioTrackWrapper,
+    RandomTrackWrapper,
     TimedTrackSelectionWrapper,
     TrackSpec,
 )
-from gym_torcs.constants import TRACK_CATEGORIES
-from tests.conftest import ACTION_DIM, OBS_DIM, FakeEnv
 
-TRACKS = [TrackSpec(name) for name in TRACK_CATEGORIES]
-IDLE = np.zeros(ACTION_DIM, dtype=np.float32)
+TRACKS = [TrackSpec("michigan"), TrackSpec("forza")]
 
 
 class TestTimedTrackSelectionWrapper:
-    def test_selects_every_track_in_order_then_starts_over(self) -> None:
-        env = TimedTrackSelectionWrapper(FakeEnv(), TRACKS, switch_every_steps=1)
+    def test_timed_selection_counts_steps_across_episodes_and_cycles(self, env):
+        wrapped = TimedTrackSelectionWrapper(env, TRACKS, switch_every_steps=2)
 
-        for track in [*TRACKS, TRACKS[0]]:
-            _, info = env.reset()
-            assert info["options"]["track"] == track
-            env.step(IDLE)
-
-    def test_counts_steps_across_episodes_and_switches_only_on_reset(self) -> None:
-        env = TimedTrackSelectionWrapper(FakeEnv(), TRACKS, switch_every_steps=2)
-        env.reset()
-        env.step(IDLE)
-
-        _, info = env.reset()
-        assert "track" not in info["options"]
-
-        env.step(IDLE)
-        assert env.track_idx == 0
-        _, info = env.reset()
-        assert info["options"]["track"] == TRACKS[1]
+        for track, steps in [("michigan", 1), ("michigan", 1), ("forza", 3), ("michigan", 1)]:
+            _, info = wrapped.reset()
+            assert info["track"]["name"] == track
+            for _ in range(steps):
+                *_, info = wrapped.step(info["expert_action"])
+                assert env.track.name == track
 
 
-class TestPrioTrackWrapper:
-    def test_visits_every_track_once_before_sampling(self) -> None:
-        env = PrioTrackWrapper(FakeEnv(), TRACKS, switch_every_steps=1)
+class TestRandomTrackWrapper:
+    def test_random_selection_is_independent_of_observation_noise(self, env):
+        env.observation_noise = 0.01
+        wrapped = RandomTrackWrapper(env, TRACKS)
+        expected = np.random.default_rng(1).choice(TRACKS, size=4)
 
-        for track in TRACKS:
-            _, info = env.reset()
-            assert info["options"]["track"] == track
-            env.step(IDLE)
-
-        env.reset()
-        np.testing.assert_allclose(env.probabilities(), 1 / len(TRACKS))
-
-    def test_revisits_the_only_track_where_the_car_crashed(self) -> None:
-        class CrashOnSecondTrack(FakeEnv):
-            def step(self, action):
-                obs, reward, _, truncated, info = super().step(action)
-                return obs, reward, self.resets == 2, truncated, info
-
-        tracks = [TrackSpec("forza"), TrackSpec("aalborg"), TrackSpec("michigan")]
-        env = PrioTrackWrapper(CrashOnSecondTrack(), tracks, switch_every_steps=1, uniform_share=0)
-
-        for track in tracks:
-            _, info = env.reset()
-            assert info["options"]["track"] == track
-            env.step(IDLE)
-
-        _, info = env.reset()
-        assert info["options"]["track"] == TrackSpec("aalborg")
+        for i, track in enumerate(expected):
+            _, info = wrapped.reset(seed=1 if i == 0 else None)
+            assert info["track"]["name"] == track.name
+            *_, info = wrapped.step(info["expert_action"])
+            assert info["episode_steps"] == 1
 
 
 class TestHistoryWrapper:
-    def test_reset_repeats_the_first_observation_and_clears_actions(self) -> None:
-        car = FakeEnv()
-        first, _ = car.reset(seed=0)
-        env = HistoryWrapper(car, horizon_obs=2, horizon_act=1)
-        env.reset()
-        env.step([1.0, 0.0, 0.0])
+    def test_history_keeps_observations_and_actions_oldest_first(self, env):
+        size = env.observation_space.shape[0]
+        wrapped = HistoryWrapper(env, horizon_obs=2, horizon_act=2)
+        wrapped.reset()
 
-        history, _ = env.reset(seed=0)
+        first, *_ = wrapped.step([0.25, 1])
+        second, *_ = wrapped.step([-0.25, 0.5])
 
-        assert np.array_equal(history, np.concatenate([first, first, IDLE]))
+        assert wrapped.observation_space.contains(second)
+        assert not np.shares_memory(first, second)
+        np.testing.assert_array_equal(second[:size], first[size:2 * size])
+        np.testing.assert_array_equal(first[-4:], [0, 0, 0.25, 1])
+        np.testing.assert_array_equal(second[-4:], [0.25, 1, -0.25, 0.5])
 
-    def test_keeps_the_last_two_observations_and_actions_oldest_first(self) -> None:
-        env = HistoryWrapper(FakeEnv(), horizon_obs=2, horizon_act=2)
-        env.reset()
-        left = [0.5, 0.0, 0.0]
-        right = [-0.5, 0.0, 0.0]
+    def test_reset_fills_history_with_the_new_start_and_clears_actions(self, env):
+        size = env.observation_space.shape[0]
+        wrapped = HistoryWrapper(env, horizon_obs=2, horizon_act=1)
+        start, info = wrapped.reset()
+        wrapped.step(info["expert_action"])
 
-        previous, *_ = env.step(left)
-        history, *_ = env.step(right)
+        history, _ = wrapped.reset(options={"track": TrackSpec("forza")})
 
-        assert np.array_equal(history[:OBS_DIM], previous[OBS_DIM:2 * OBS_DIM])
-        assert history[2 * OBS_DIM:].tolist() == left + right
+        assert not np.array_equal(history[:size], start[:size])
+        np.testing.assert_array_equal(history[:size], history[size:2 * size])
+        np.testing.assert_array_equal(history[-2:], [0, 0])
 
 
 class TestActionRepeatWrapper:
-    def test_sums_rewards_and_stops_when_the_episode_ends(self) -> None:
-        env = ActionRepeatWrapper(FakeEnv(episode_length=2), repeats=4)
-        env.reset()
+    def test_action_repeat_sums_rewards_and_stops_at_the_step_limit(self, env):
+        env.max_steps = 6
+        wrapped = ActionRepeatWrapper(RecordEpisodeStatistics(env), repeats=4)
+        _, info = wrapped.reset()
 
-        _, reward, _, truncated, _ = env.step([1.0, 0.0, 0.0])
+        _, first, terminated, truncated, info = wrapped.step(info["expert_action"])
+        assert not terminated and not truncated
+        assert info["episode_steps"] == 4
 
-        assert truncated
-        assert reward == -2.0
+        _, second, terminated, truncated, info = wrapped.step(info["expert_action"])
+        assert truncated and not terminated
+        assert info["episode_steps"] == 6
+        assert first + second == pytest.approx(info["episode"]["r"])

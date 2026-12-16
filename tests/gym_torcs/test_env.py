@@ -1,139 +1,143 @@
-from unittest.mock import Mock
+import csv
 
 import numpy as np
 import pytest
 
-from gym_torcs import TorcsEnv, TrackSpec
-from gym_torcs.constants import FAILURE_REWARD, MAX_SPEED, STALL_GRACE_STEPS, STALL_REWARD
-from gym_torcs.core.client import Action
-from tests.conftest import make_sensors
-
-
-@pytest.fixture(autouse=True)
-def fake_client(monkeypatch):
-    """Run the real environment with a fake server and sensor readings."""
-    client = Mock()
-    client.receive.return_value = make_sensors()
-    monkeypatch.setattr("gym_torcs.env.TorcsServer", Mock())
-    monkeypatch.setattr("gym_torcs.env.TorcsClient", Mock(return_value=client))
-    return client
+from gym_torcs import TrackSpec
+from gym_torcs.constants import LOOKAHEAD_DISTANCES, MAX_SPEED, OFF_TRACK_LIMIT, STALL_GRACE_STEPS
 
 
 class TestTorcsEnv:
-    def test_reset_switches_tracks_and_keeps_the_selection(self) -> None:
-        env = TorcsEnv()
-        _, info = env.reset()
+    def test_grid_start_without_a_racing_line(self, env):
+        env.random_start = 1
+        obs, info = env.reset()
+
         assert info["track"] == {"name": "michigan", "category": "oval"}
-
-        forza = TrackSpec("forza")
-        _, info = env.reset(options={"track": forza})
-        assert info["track"] == {"name": "forza", "category": "road"}
-        env.server.start.assert_called_with(forza, env.laps)
-
-        _, info = env.reset()
-        assert info["track"]["name"] == "forza"
-
-    def test_reset_waits_for_the_start_countdown(self, fake_client) -> None:
-        env = TorcsEnv()
-        fake_client.receive.side_effect = [make_sensors(curLapTime=-0.5), make_sensors(curLapTime=0.0)]
-
-        _, info = env.reset()
-
-        assert info["current_lap_time"] == 0.0
+        assert info["current_lap_time"] >= 0
         assert info["episode_steps"] == 0
-
-    def test_throttle_accelerates_or_brakes(self) -> None:
-        env = TorcsEnv()
-        env.reset()
-
-        env.step([0.25, 0.5])
-        env.client.send.assert_called_with(Action(steer=0.25, accel=0.5, gear=3))
-
-        env.step([0.0, -0.75])
-        env.client.send.assert_called_with(Action(brake=0.75, gear=3))
-
-    def test_driving_on_the_racing_line_rewards_speed(self) -> None:
-        env = TorcsEnv(observation_noise=0.0)
-        env.reset()
-        env.client.receive.return_value = make_sensors(speedX=MAX_SPEED / 2)
-
-        obs, reward, terminated, truncated, info = env.step([0.0, 1.0])
-
+        assert info["track_length"] is None
+        assert not info["random_start"]
         assert env.observation_space.contains(obs)
-        assert obs[0] == 0.5
-        assert reward == 0.5
+        assert np.any(obs[-len(LOOKAHEAD_DISTANCES):])
+        assert env.action_space.contains(info["expert_action"])
+
+    def test_reset_switches_tracks_and_keeps_the_selection(self, env):
+        _, start = env.reset()
+        _, road = env.reset(options={"track": TrackSpec("forza")})
+        _, again = env.reset()
+
+        assert road["track"] == again["track"] == {"name": "forza", "category": "road"}
+        assert road["position_x"] != start["position_x"]
+
+    def test_accelerating_earns_progress_and_braking_slows_the_car(self, env):
+        _, start = env.reset()
+        for _ in range(70):
+            obs, reward, terminated, truncated, info = env.step([0, 1])
+
         assert not terminated and not truncated
-        assert info["end_reason"] is None
+        assert info["distance_raced"] > start["distance_raced"]
+        assert info["speed"] > start["speed"]
+        assert obs[0] == pytest.approx(info["speed"] / MAX_SPEED)
+        assert reward > 0
 
-    def test_kerbs_are_allowed_but_leaving_the_track_ends_the_episode(self) -> None:
-        env = TorcsEnv()
+        for _ in range(10):
+            _, _, _, _, braking = env.step([0, -1])
+        assert braking["speed"] < info["speed"]
+
+    def test_idling_past_the_grace_period_stalls(self, env):
         env.reset()
-
-        env.client.receive.return_value = make_sensors(trackPos=1.05, track=[-1.0] * 19)
-        _, _, terminated, _, _ = env.step([0.0, 1.0])
-        assert not terminated
-
-        env.client.receive.return_value = make_sensors(trackPos=1.5)
-        _, reward, terminated, truncated, info = env.step([0.0, 1.0])
-        assert terminated and not truncated
-        assert reward == FAILURE_REWARD
-        assert info["end_reason"] == "off_track"
-
-    def test_crashing_ends_the_episode(self) -> None:
-        env = TorcsEnv()
-        env.reset()
-        env.client.receive.return_value = make_sensors(damage=10.0)
-
-        _, reward, terminated, truncated, info = env.step([0.0, 1.0])
-
-        assert terminated and not truncated
-        assert reward == FAILURE_REWARD
-        assert info["end_reason"] == "crashed"
-
-    def test_standing_still_is_only_allowed_at_the_start(self) -> None:
-        env = TorcsEnv()
-        env.reset()
-        env.client.receive.return_value = make_sensors(speedX=0.0)
-
         for _ in range(STALL_GRACE_STEPS):
-            _, _, terminated, _, _ = env.step([0.0, 0.0])
-            assert not terminated
+            _, _, terminated, truncated, _ = env.step([0, 0])
+            assert not terminated and not truncated
 
-        _, reward, terminated, _, info = env.step([0.0, 0.0])
-        assert terminated
-        assert reward == STALL_REWARD
+        _, reward, terminated, truncated, info = env.step([0, 0])
+        assert terminated and not truncated
         assert info["end_reason"] == "stalled"
+        assert reward == env.stall_reward
 
-    def test_finishing_a_lap_truncates_the_episode(self) -> None:
-        env = TorcsEnv()
+    @pytest.mark.parametrize("steer, reason", [(1, "backwards"), (-1, "crashed"), (0.5, "off_track")])
+    def test_losing_control_ends_the_episode(self, env, steer, reason):
         env.reset()
-        env.client.receive.return_value = make_sensors(lastLapTime=95.3)
+        for _ in range(500):
+            _, reward, terminated, truncated, info = env.step([steer, 1])
+            if terminated or truncated:
+                break
 
-        _, _, terminated, truncated, info = env.step([0.0, 1.0])
+        assert terminated and not truncated
+        assert info["end_reason"] == reason
+        assert reward == env.failure_reward
+        if reason == "off_track":
+            assert abs(info["track_position"]) > OFF_TRACK_LIMIT
+        if reason == "crashed":
+            assert info["damage_delta"] > 0
 
-        assert truncated and not terminated
-        assert info["end_reason"] == "lap_completed"
-        assert info["laps_completed"] == 1
-        assert info["lap_time"] == 95.3
-
-    def test_reaching_the_step_limit_truncates_the_episode(self) -> None:
-        env = TorcsEnv(max_steps=1)
-        env.reset()
-
-        _, _, terminated, truncated, info = env.step([0.0, 1.0])
+    def test_step_limit_truncates_a_running_episode(self, env):
+        env.max_steps = 1
+        _, info = env.reset()
+        _, _, terminated, truncated, info = env.step(info["expert_action"])
 
         assert truncated and not terminated
         assert info["end_reason"] == "max_steps"
 
-    def test_timeout_returns_the_last_observation_and_disconnects(self) -> None:
-        env = TorcsEnv()
-        first, _ = env.reset()
-        env.client.receive.side_effect = TimeoutError
+    def test_expert_completes_a_lap(self, env):
+        _, info = env.reset()
+        for _ in range(env.max_steps):
+            _, _, terminated, truncated, info = env.step(info["expert_action"])
+            if terminated or truncated:
+                break
 
-        obs, reward, terminated, truncated, info = env.step([0.0, 1.0])
-
-        assert np.array_equal(obs, first)
-        assert reward == 0.0
         assert truncated and not terminated
-        assert info["end_reason"] == "torcs_timeout"
+        assert info["end_reason"] == "lap_completed"
+        assert info["laps_completed"] == 1
+        assert info["lap_time"] > 0
+
+    def test_end_of_race_returns_the_last_observation(self, env):
+        env.laps = 1
+        env.truncate_on_lap = False
+        obs, info = env.reset()
+        for _ in range(env.max_steps):
+            previous = obs
+            obs, reward, terminated, truncated, info = env.step(info["expert_action"])
+            if terminated or truncated:
+                break
+
+        assert truncated and not terminated
+        assert info["end_reason"] == "race_over"
+        assert reward == 0
+        np.testing.assert_array_equal(obs, previous)
         assert env.client is None
+
+    def test_random_start_uses_a_recorded_racing_line(self, env):
+        env.truncate_on_lap = False
+        _, info = env.reset()
+        path = env.racing_line_dir / f"{env.track.name}.csv"
+        with path.open("w", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(["x", "y", "distFromStart"])
+            while info["laps_completed"] < 2:
+                _, _, terminated, truncated, info = env.step(info["expert_action"])
+                assert not terminated and not truncated
+                writer.writerow([info["position_x"], info["position_y"], info["distance_from_start"]])
+
+        env.close()  # Reload the newly recorded line.
+        env.random_start = 1
+        _, info = env.reset(seed=0)
+
+        assert info["random_start"]
+        assert 0 < info["distance_raced"] < info["track_length"]
+        assert info["episode_steps"] == 0
+
+    def test_close_releases_the_simulator_and_allows_a_restart(self, env):
+        env.reset()
+        process = env.server.process
+        socket = env.client.sock
+
+        env.close()
+        env.close()
+
+        assert process.poll() is not None
+        assert socket.fileno() == -1
+        with pytest.raises(RuntimeError, match="reset"):
+            env.step([0, 0])
+        _, info = env.reset()
+        assert info["episode_steps"] == 0
