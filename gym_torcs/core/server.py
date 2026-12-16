@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import time
 from contextlib import suppress
-from dataclasses import KW_ONLY, dataclass
+from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 
@@ -40,19 +40,20 @@ STOP_TIMEOUT = 5.0
 RACE_TEMPLATE = files(__package__).joinpath("practice.xml").read_text(encoding="utf-8")
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, init=False)
 class TrackSpec:
     """A TORCS track with a category inferred from the name when omitted."""
 
     name: str
-    category: str | None = None
+    category: str
 
-    def __post_init__(self) -> None:
-        if self.category is None:
-            object.__setattr__(self, "category", TRACK_CATEGORIES.get(self.name, "road"))
+    def __init__(self, name: str, category: str | None = None) -> None:
+        if category is None:
+            category = TRACK_CATEGORIES.get(name, "road")
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "category", category)
 
 
-@dataclass(eq=False, repr=False)
 class TorcsServer:
     """Owns one TORCS process driving the SCR robot that listens on ``port``.
 
@@ -61,24 +62,31 @@ class TorcsServer:
     ``window_size`` fixes the window resolution, which vision depends on.
     """
 
-    port: int
-    _: KW_ONLY
-    executable: str | Path = DEFAULT_TORCS_EXECUTABLE
-    gui: bool = False
-    window_size: tuple[int, int] | None = None
-    startup_sleep: float = 0.0
-    client_timeout_us: int = CLIENT_TIMEOUT_US
-    verbose: bool = False
-
-    def __post_init__(self) -> None:
-        self.driver_idx = self.port - SCR_FIRST_PORT
-        if not 0 <= self.driver_idx < SCR_NUM_SLOTS:
-            last_port = SCR_FIRST_PORT + SCR_NUM_SLOTS - 1
-            raise ValueError(f"port must be in {SCR_FIRST_PORT}..{last_port}, got {self.port}.")
-        if self.gui and shutil.which("xte") is None:
+    def __init__(
+        self,
+        port: int,
+        *,
+        executable: str | Path = DEFAULT_TORCS_EXECUTABLE,
+        gui: bool = False,
+        window_size: tuple[int, int] | None = None,
+        startup_sleep: float = 0.0,
+        client_timeout_us: int = CLIENT_TIMEOUT_US,
+        verbose: bool = False,
+    ) -> None:
+        last_port = SCR_FIRST_PORT + SCR_NUM_SLOTS - 1
+        if not SCR_FIRST_PORT <= port <= last_port:
+            raise ValueError(f"port must be in {SCR_FIRST_PORT}..{last_port}, got {port}.")
+        if gui and shutil.which("xte") is None:
             raise RuntimeError("Starting a race in the TORCS window needs xte (package xautomation).")
 
-        self.executable = os.fspath(self.executable)
+        self.port = port
+        self.driver_idx = port - SCR_FIRST_PORT
+        self.executable = os.fspath(executable)
+        self.gui = gui
+        self.window_size = window_size
+        self.startup_sleep = startup_sleep
+        self.client_timeout_us = client_timeout_us
+        self.verbose = verbose
         self.process: subprocess.Popen[bytes] | None = None
         self._temp_home: tempfile.TemporaryDirectory | None = None
 

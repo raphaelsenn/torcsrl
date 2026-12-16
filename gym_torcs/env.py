@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import logging
+from contextlib import ExitStack, closing
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable
+from weakref import finalize
 
 import gymnasium as gym
 import numpy as np
@@ -19,7 +21,7 @@ from gym_torcs.constants import (
 )
 from gym_torcs.core.client import Action, Sensors, TorcsClient
 from gym_torcs.core.server import TorcsServer, TrackSpec
-from gym_torcs.core.vision import FRAME_HEIGHT, FRAME_WIDTH, FrameBuffer, resize
+from gym_torcs.core.vision import FRAME_HEIGHT, FRAME_WIDTH, FrameBuffer
 from gym_torcs.curvature import RacingLineCurvatureMap
 from gym_torcs.observation import STATE_SIZE, state_vector
 
@@ -28,40 +30,42 @@ logger = logging.getLogger(__name__)
 CONNECT_TIMEOUT = 120.0
 FIRST_SENSORS_TIMEOUT = 60.0
 STEP_TIMEOUT = 10.0
-MAX_WAIT_STEPS = 1_000          # for the first camera frame and the start countdown
-MAX_APPROACH_STEPS = 50_000     # tita driving to a random start
+MAX_WAIT_STEPS = 1_000  # First camera frame and race countdown
+MAX_APPROACH_STEPS = 50_000  # Distance to a random start
 IDLE = np.zeros(2, dtype=np.float32)
+LOOKAHEAD = np.asarray(LOOKAHEAD_DISTANCES, dtype=np.float64)
+CURVATURE_KEYS = tuple(f"curv{d}" for d in LOOKAHEAD_DISTANCES)
 
 
 class TorcsEnv(gym.Env):
     """A TORCS race on one track, driven through the SCR server.
 
-    The action is [steer, throttle]. Negative throttle brakes. Gears shift automatically.
-    See the README for observations, reward and info.
+    The action is [steer, throttle]. Negative throttle brakes. Gears shift
+    automatically. Use the environment as a context manager or call close()
+    to release the simulator. See the README for observations, reward and info.
 
     Args:
         render_mode: None runs TORCS headless. "human" opens the TORCS window.
         port: UDP port of the SCR driver, 3001 to 3010. Each env needs its own port.
         host: Address of the machine running TORCS.
-        track: Track to race on. reset can switch it with options={"track": ...}.
-        laps: Laps in the TORCS race. TORCS ends the race after that many, and the next
-            step is truncated with end_reason "race_over".
-        vision: Also return a camera image. Needs render_mode="human".
-        image_shape: (height, width) of the camera image.
-        observation_noise: Std of the Gaussian noise added to the state.
+        track: Track to race on. Switch tracks with reset(options={"track": ...}).
+        laps: Laps in the TORCS race. The next step after the race ends is
+            truncated with end_reason "race_over".
+        vision: Also return a camera image. Requires render_mode="human".
+        image_shape: Camera (height, width), up to (480, 640).
+        observation_noise: Standard deviation of Gaussian noise added to the state.
         max_steps: Truncate the episode after this many steps (20 ms each).
         truncate_on_lap: Truncate the episode when a lap is finished.
-        random_start: Chance that an episode starts somewhere on the lap instead of
-            on the grid. tita drives the car there first.
-        failure_reward: Reward of the step in which the car crashes, leaves the track or
-            turns backwards.
-        stall_reward: Reward of the step in which the car is declared stalled. Lower than
-            failure_reward so that stopping is never a way to avoid a crash (see constants.py).
-        executable: Path to the TORCS start script.
-        racing_line_dir: Folder with one racing line CSV per track, used for the
-            curvature features and random starts. Without a CSV, tita's own curvature
-            estimate is used and random starts are off.
-        startup_sleep: Extra seconds to wait after starting TORCS before connecting.
+        random_start: Probability that tita drives to a random point on the
+            lap before the agent takes control.
+        failure_reward: Reward for crashing, leaving the track or facing backwards.
+        stall_reward: Reward for stalling. The default makes stopping more
+            costly than crashing (see constants.py).
+        executable: TORCS launcher name on PATH or the path to the executable.
+        racing_line_dir: Folder with one CSV per track for curvature and random
+            starts. Without a CSV, the car starts on the grid and uses tita's
+            curvature estimate.
+        startup_sleep: Extra seconds to wait after launching TORCS before connecting.
         verbose: Show the TORCS output.
     """
 
@@ -73,7 +77,7 @@ class TorcsEnv(gym.Env):
         *,
         port: int = 3001,
         host: str = "127.0.0.1",
-        track: TrackSpec = TrackSpec("michigan", "oval"),
+        track: TrackSpec = TrackSpec("michigan"),
         laps: int = 20,
         vision: bool = False,
         image_shape: tuple[int, int] = (64, 64),
@@ -83,23 +87,25 @@ class TorcsEnv(gym.Env):
         random_start: float = 0.0,
         failure_reward: float = FAILURE_REWARD,
         stall_reward: float = STALL_REWARD,
-        executable: str = DEFAULT_TORCS_EXECUTABLE,
+        executable: str | Path = DEFAULT_TORCS_EXECUTABLE,
         racing_line_dir: str | Path = RACING_LINE_DIR,
         startup_sleep: float = 0.0,
         verbose: bool = False,
     ) -> None:
+        super().__init__()
         if render_mode not in (None, "human"):
             raise ValueError(f"render_mode must be None or 'human', got {render_mode!r}.")
-        if vision and render_mode != "human":
-            raise ValueError("vision=True needs render_mode='human', frames come from the TORCS window.")
         if not 0.0 <= random_start <= 1.0:
             raise ValueError(f"random_start must be a probability, got {random_start}.")
+        if vision and render_mode != "human":
+            raise ValueError("vision=True needs render_mode='human' to capture the TORCS window.")
 
         self.render_mode = render_mode
-        self.host = host
         self.port = port
+        self.host = host
         self.track = track
         self.laps = laps
+        self.vision = vision
         self.image_shape = image_shape
         self.observation_noise = observation_noise
         self.max_steps = max_steps
@@ -107,15 +113,13 @@ class TorcsEnv(gym.Env):
         self.random_start = random_start
         self.failure_reward = failure_reward
         self.stall_reward = stall_reward
+        self.executable = executable
         self.racing_line_dir = Path(racing_line_dir)
+        self.startup_sleep = startup_sleep
+        self.verbose = verbose
 
         self.action_space = spaces.Box(-1.0, 1.0, shape=(2,), dtype=np.float32)
-        state_space = spaces.Box(-1.0, 1.0, shape=(STATE_SIZE,), dtype=np.float32)
-        if vision:
-            image_space = spaces.Box(0, 255, shape=(*image_shape, 3), dtype=np.uint8)
-            self.observation_space = spaces.Dict({"state": state_space, "image": image_space})
-        else:
-            self.observation_space = state_space
+        self.observation_space = self._make_observation_space()
 
         self.server = TorcsServer(
             port,
@@ -125,7 +129,11 @@ class TorcsEnv(gym.Env):
             startup_sleep=startup_sleep,
             verbose=verbose,
         )
-        self.frames = FrameBuffer() if vision else None
+        self._race = ExitStack()
+        # Fallback for abandoned environments. Finalizers run in reverse order.
+        finalize(self, self.server.close)
+        finalize(self, self._race.close)
+        self.frames: FrameBuffer | None = None
         self.client: TorcsClient | None = None
 
         self._racing_lines: dict[str, RacingLineCurvatureMap | None] = {}
@@ -135,43 +143,42 @@ class TorcsEnv(gym.Env):
         self._step_count = 0
         self._laps_completed = 0
 
+    def _make_observation_space(self) -> spaces.Box | spaces.Dict:
+        state = spaces.Box(-1.0, 1.0, shape=(STATE_SIZE,), dtype=np.float32)
+        if not self.vision:
+            return state
+
+        height, width = self.image_shape
+        if not (0 < height <= FRAME_HEIGHT and 0 < width <= FRAME_WIDTH):
+            raise ValueError(f"image_shape must fit within a {FRAME_HEIGHT} by {FRAME_WIDTH} frame.")
+        image = spaces.Box(0, 255, shape=(height, width, 3), dtype=np.uint8)
+        return spaces.Dict({"state": state, "image": image})
+
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None):
         """Restart TORCS. Pass options={"track": ...} to change the track."""
         super().reset(seed=seed)
+        self._disconnect()
         if options and "track" in options:
             self.track = options["track"]
-        self._racing_line = self._load_racing_line(self.track.name)
 
-        self._disconnect()
-        self.server.start(self.track, self.laps)
-        if self.frames is not None:
-            self.frames.start_capture()
-        self.client = TorcsClient(self.host, self.port)
-        self.client.connect(CONNECT_TIMEOUT)
-        sensors = self.client.receive(FIRST_SENSORS_TIMEOUT, keepalive=Action())
-
-        if self.frames is not None:
-            sensors = self._drive_until(sensors, lambda s: self.frames.has_frame, MAX_WAIT_STEPS,
-                                        error="TORCS sent no camera frame. Is the race running in a visible window?")
-        # Wait out the start countdown.
-        sensors = self._drive_until(sensors, lambda s: s["curLapTime"] >= 0.0, MAX_WAIT_STEPS,
-                                    error="The race did not start: curLapTime stayed negative.")
-
-        start_on_lap = self._racing_line is not None and self.np_random.random() < self.random_start
-        if start_on_lap:
-            target = self.np_random.uniform(0.0, self._racing_line.track_length)
-            sensors = self._drive_expert_to(sensors, target)
-
-        self._sensors = sensors
         self._step_count = 0
         self._laps_completed = 0
-        self._last_obs = self._observe(sensors)
-        info = {
-            "track": asdict(self.track),
-            "track_length": self._racing_line.track_length if self._racing_line else None,
-            "random_start": start_on_lap,
-            **self._info(sensors),
-        }
+        try:
+            self._racing_line = self._load_racing_line(self.track.name)
+            sensors = self._start_race()
+            length = self._racing_line.track_length if self._racing_line else None
+            start_on_lap = length is not None and self.np_random.random() < self.random_start
+            if start_on_lap:
+                sensors = self._drive_expert_to(sensors, self.np_random.uniform(0.0, length))
+
+            self._sensors = sensors
+            self._last_obs = self._observe(sensors)
+            info = self._info(sensors)
+            info.update(track=asdict(self.track), track_length=length, random_start=start_on_lap)
+        except BaseException:
+            # A failed or interrupted reset must leave the port free for a retry.
+            self.close()
+            raise
         return self._last_obs, info
 
     def step(self, action: np.ndarray):
@@ -180,15 +187,12 @@ class TorcsEnv(gym.Env):
 
         action = np.clip(np.asarray(action, dtype=np.float32), -1.0, 1.0)
         prev = self._sensors
-        self._send(action, prev)
         try:
-            sensors = self.client.receive(STEP_TIMEOUT)
+            sensors = self._exchange(action, prev)
         except (TimeoutError, ConnectionError) as error:
-            # ConnectionError: TORCS ended the race, e.g. after its last lap (see `laps`).
             end_reason = "torcs_timeout" if isinstance(error, TimeoutError) else "race_over"
             logger.warning("TORCS on port %d stopped at step %d: %s", self.port, self._step_count, end_reason)
             self._disconnect()
-            # Return the last state we have.
             return self._last_obs, 0.0, False, True, self._info(prev, end_reason=end_reason)
 
         self._sensors = sensors
@@ -213,15 +217,44 @@ class TorcsEnv(gym.Env):
         return self._last_obs, reward, terminated, truncated, info
 
     def close(self) -> None:
-        self._disconnect()
-        self.server.close()
+        self._racing_lines.clear()
+        self._racing_line = None
+        self._last_obs = None
+        self._sensors = {}
+        try:
+            self._disconnect()
+        finally:
+            self.server.close()
+
+    def _disconnect(self) -> None:
+        """Release this race's resources, keeping the server config for the next reset."""
+        self.client = None
+        self.frames = None
+        self._race.close()
+
+    def _start_race(self) -> Sensors:
+        self.server.start(self.track, self.laps)
+        self._race.callback(self.server.stop)
+        self.client = self._race.enter_context(closing(TorcsClient(self.host, self.port)))
+        self.client.connect(CONNECT_TIMEOUT)
+        if self.vision:
+            self.frames = self._race.enter_context(closing(FrameBuffer()))
+            self.frames.start_capture()
+
+        sensors = self.client.receive(FIRST_SENSORS_TIMEOUT, keepalive=Action())
         if self.frames is not None:
-            self.frames.close()
+            sensors = self._drive_until(
+                sensors, lambda _: self.frames.has_frame, MAX_WAIT_STEPS,
+                error="TORCS sent no camera frame. Is the race running in a visible window?",
+            )
+        return self._drive_until(
+            sensors, lambda s: s["curLapTime"] >= 0.0, MAX_WAIT_STEPS,
+            error="The race did not start: curLapTime stayed negative.",
+        )
 
-    # ------------------------------------------------------------------ driving
-
-    def _send(self, action: np.ndarray, prev: Sensors) -> None:
+    def _exchange(self, action: np.ndarray, prev: Sensors) -> Sensors:
         self.client.send(rules.command(float(action[0]), float(action[1]), prev))
+        return self.client.receive(STEP_TIMEOUT)
 
     def _drive_until(
         self,
@@ -231,16 +264,12 @@ class TorcsEnv(gym.Env):
         policy: Callable[[Sensors], np.ndarray] = lambda s: IDLE,
         error: str | None = None,
     ) -> Sensors:
-        """Drive with policy until done(sensors) is true.
-
-        Gives up after max_steps: raises if error is set, else returns the last sensors.
-        """
+        """Drive until the condition holds or the step budget runs out."""
         for _ in range(max_steps):
             if done(sensors):
                 return sensors
-            self._send(policy(sensors), sensors)
-            sensors = self.client.receive(STEP_TIMEOUT)
-        if error is not None:
+            sensors = self._exchange(policy(sensors), sensors)
+        if error is not None and not done(sensors):
             raise RuntimeError(error)
         return sensors
 
@@ -248,30 +277,21 @@ class TorcsEnv(gym.Env):
         """Let tita drive until the car has covered distance meters and is on the track."""
         def arrived(s: Sensors) -> bool:
             return s["distRaced"] >= distance and abs(s["trackPos"]) < 0.9
+
         return self._drive_until(sensors, arrived, MAX_APPROACH_STEPS, policy=rules.expert_action)
 
-    def _disconnect(self) -> None:
-        if self.client is not None:
-            self.client.close()
-            self.client = None
-
-    # ------------------------------------------------------------- observation
-
-    def _observe(self, sensors: Sensors) -> np.ndarray | dict[str, np.ndarray]:
-        state = self._state(sensors)
-        if self.frames is None:
-            return state
-        return {"state": state, "image": resize(self.frames.read(), *self.image_shape)}
-
-    def _state(self, s: Sensors) -> np.ndarray:
+    def _observe(self, s: Sensors) -> np.ndarray | dict[str, np.ndarray]:
         if self._racing_line is not None:
-            curvature = self._racing_line.lookahead(s["distFromStart"], LOOKAHEAD_DISTANCES)
+            curvature = self._racing_line.lookahead(s["distFromStart"], LOOKAHEAD)
         else:
-            curvature = np.array([s[f"curv{d}"] for d in LOOKAHEAD_DISTANCES])  # estimated by tita
+            curvature = np.array([s[key] for key in CURVATURE_KEYS])
         state = state_vector(s, curvature)
         if self.observation_noise > 0.0:
             state += self.np_random.normal(0.0, self.observation_noise, size=state.shape).astype(np.float32)
-        return np.clip(state, -1.0, 1.0)
+        np.clip(state, -1.0, 1.0, out=state)
+        if self.frames is None:
+            return state
+        return {"state": state, "image": self.frames.read(self.image_shape)}
 
     def _info(
         self,

@@ -1,27 +1,58 @@
 """Curvature of a racing line recorded over several laps.
 
-Method adapted from https://github.com/dergestaler/estimate_curvatures
+Look-ahead telemetry follows Formula RL (Table 1) and Assetto Corsa Gym.
+https://arxiv.org/abs/2104.11106
+https://arxiv.org/abs/2407.16680
+
+Curvature estimation adapted from https://github.com/dergestaler/estimate_curvatures
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import csv
 from pathlib import Path
 from typing import Sequence
 
 import numpy as np
-import pandas as pd
 
 MIN_LAP_SAMPLES = 50
 
 
-@dataclass(slots=True)
 class RacingLineCurvatureMap:
-    s: np.ndarray
-    x: np.ndarray
-    y: np.ndarray
-    curvature: np.ndarray
-    track_length: float
+    """Signed curvature along one lap of a racing line.
+
+    Use ``from_csv()`` to build the map from recorded laps, or pass arrays
+    of samples directly. Each distance ``s[i]`` in metres from the start line
+    corresponds to a position ``(x[i], y[i])`` in metres and a signed
+    ``curvature[i]`` in inverse metres.
+
+    ``lookahead()`` linearly interpolates between samples and wraps at
+    ``track_length`` metres. For example, looking 25 m ahead from 10 m
+    before the finish line gives the curvature 15 m into the next lap.
+    """
+
+    def __init__(
+        self,
+        s: np.ndarray,
+        x: np.ndarray,
+        y: np.ndarray,
+        curvature: np.ndarray,
+        track_length: float,
+    ) -> None:
+        """Sort and extend the interpolation samples once for repeated lookups."""
+        self.s = s
+        self.x = x
+        self.y = y
+        self.curvature = curvature
+        self.track_length = track_length
+
+        # np.interp(period=...) sorts the whole lap on every step. Prepare the
+        # periodic endpoints once, including the short last interval of a lap.
+        wrapped_s = np.asarray(s, dtype=np.float64) % track_length
+        order = np.argsort(wrapped_s)
+        self._interp_s = _wrap_distances(wrapped_s[order], track_length)
+        values = np.asarray(curvature, dtype=np.float64)[order]
+        self._interp_curvature = np.pad(values, 1, mode="wrap")
 
     @classmethod
     def from_csv(
@@ -40,15 +71,14 @@ class RacingLineCurvatureMap:
     ) -> RacingLineCurvatureMap:
         """Build the map from a CSV with one row per time step of a driven line.
 
-        Each lap is resampled every ``spacing`` meters. Incomplete laps and laps
-        with position jumps are dropped, and the remaining laps are merged into
-        one line by an outlier robust median before the curvature is computed.
+        Discard incomplete laps and laps with position jumps. Resample the
+        others every ``spacing`` metres and compute curvature along the smoothed
+        median line.
         """
-        df = pd.read_csv(csv_path, usecols=[x_col, y_col, dist_col])
-        df = df[np.isfinite(df.to_numpy()).all(axis=1)]
-        x, y, dist = (df[col].to_numpy(dtype=np.float64) for col in (x_col, y_col, dist_col))
-
-        laps = [lap for lap in _split_laps(dist) if lap.stop - lap.start >= MIN_LAP_SAMPLES]
+        if spacing <= 0:
+            raise ValueError("spacing must be positive.")
+        x, y, dist = _read_samples(csv_path, (x_col, y_col, dist_col))
+        laps = _split_laps(dist)
         if not laps:
             raise ValueError(f"No usable laps found in {csv_path}")
 
@@ -57,24 +87,23 @@ class RacingLineCurvatureMap:
             raise ValueError(f"Invalid track length {track_length} in {csv_path}")
 
         s = np.arange(0.0, track_length, spacing)
-        resampled = [
-            _resample_lap(dist[lap], x[lap], y[lap], s, track_length, min_lap_coverage, max_step_xy)
-            for lap in laps
-        ]
-        resampled = [lap for lap in resampled if lap is not None]
+        resampled = []
+        for lap in laps:
+            points = _resample_lap(dist[lap], x[lap], y[lap], s, track_length, min_lap_coverage, max_step_xy)
+            if points is not None:
+                resampled.append(points)
         if len(resampled) < 2:
             raise ValueError(f"Only {len(resampled)} usable laps found in {csv_path}")
 
-        xs = np.stack([lap[0] for lap in resampled])
-        ys = np.stack([lap[1] for lap in resampled])
+        xs, ys = np.stack(resampled, axis=1)
         x_line, y_line = _robust_median_line(xs, ys, outlier_sigma)
 
         x_line = _circular_moving_average(x_line, smoothing_window)
         y_line = _circular_moving_average(y_line, smoothing_window)
 
         curvature = _curvature(x_line, y_line, spacing)
-        curvature = np.clip(np.nan_to_num(curvature, nan=0.0, posinf=0.0, neginf=0.0),
-                            -max_abs_curvature, max_abs_curvature)
+        curvature[~np.isfinite(curvature)] = 0.0
+        np.clip(curvature, -max_abs_curvature, max_abs_curvature, out=curvature)
 
         return cls(
             s=s.astype(np.float32),
@@ -87,15 +116,38 @@ class RacingLineCurvatureMap:
     def lookahead(self, dist_from_start: float, distances: float | Sequence[float] | np.ndarray) -> np.ndarray:
         """Curvature at the given distances ahead of ``dist_from_start``."""
         query = (dist_from_start + np.asarray(distances, dtype=np.float64)) % self.track_length
-        return np.interp(query, self.s, self.curvature, period=self.track_length).astype(np.float32)
+        return np.interp(query, self._interp_s, self._interp_curvature).astype(np.float32)
+
+
+def _read_samples(path: str | Path, columns: tuple[str, str, str]) -> np.ndarray:
+    """Read the three numeric channels in the requested order, skipping incomplete samples."""
+    with Path(path).open(encoding="utf-8-sig", newline="") as file:
+        header = next(csv.reader(file), [])
+        indices = [header.index(name) for name in columns]
+        options = dict(delimiter=",", usecols=indices, ndmin=2, quotechar='"')
+        try:
+            samples = np.loadtxt(file, **options)
+        except ValueError:
+            # Only pay for a Python converter if the recording has empty cells.
+            file.seek(0)
+            samples = np.loadtxt(file, skiprows=1, converters=lambda value: float(value or "nan"), **options)
+    valid = np.isfinite(samples).all(axis=1)
+    return samples.T if valid.all() else samples[valid].T
 
 
 def _split_laps(dist: np.ndarray) -> list[slice]:
-    """Split where the distance from the start line jumps back to zero."""
+    """Split at the finish line and discard fragments too short to resample."""
+    if len(dist) < MIN_LAP_SAMPLES:
+        return []
     approx_length = np.percentile(dist, 99.9)
     wraps = np.flatnonzero(np.diff(dist) < -0.5 * approx_length) + 1
     bounds = [0, *wraps, len(dist)]
-    return [slice(start, stop) for start, stop in zip(bounds[:-1], bounds[1:])]
+    return [slice(a, b) for a, b in zip(bounds, bounds[1:]) if b - a >= MIN_LAP_SAMPLES]
+
+
+def _wrap_distances(dist: np.ndarray, track_length: float) -> np.ndarray:
+    """Include the neighbouring samples across the start line."""
+    return np.concatenate(([dist[-1] - track_length], dist, [dist[0] + track_length]))
 
 
 def _resample_lap(
@@ -120,11 +172,8 @@ def _resample_lap(
     if np.max(np.hypot(np.diff(x), np.diff(y))) > max_step:
         return None
 
-    # Pad with the neighbouring samples across the start line so interpolation wraps.
-    dist = np.concatenate([[dist[-1] - track_length], dist, [dist[0] + track_length]])
-    x = np.concatenate([[x[-1]], x, [x[0]]])
-    y = np.concatenate([[y[-1]], y, [y[0]]])
-    return np.interp(s, dist, x), np.interp(s, dist, y)
+    dist = _wrap_distances(dist, track_length)
+    return np.interp(s, dist, np.pad(x, 1, mode="wrap")), np.interp(s, dist, np.pad(y, 1, mode="wrap"))
 
 
 def _robust_median_line(xs: np.ndarray, ys: np.ndarray, outlier_sigma: float) -> tuple[np.ndarray, np.ndarray]:
@@ -147,19 +196,18 @@ def _circular_moving_average(values: np.ndarray, window: int) -> np.ndarray:
         return values.copy()
     pad = window // 2
     window = 2 * pad + 1
-    padded = np.concatenate([values[-pad:], values, values[:pad]])
+    padded = np.pad(values, pad, mode="wrap")
     return np.convolve(padded, np.ones(window) / window, mode="valid")
 
 
 def _curvature(x: np.ndarray, y: np.ndarray, spacing: float) -> np.ndarray:
     """Signed curvature of a closed curve from periodic central differences."""
-    dx = (np.roll(x, -1) - np.roll(x, 1)) / (2.0 * spacing)
-    dy = (np.roll(y, -1) - np.roll(y, 1)) / (2.0 * spacing)
-    ddx = (np.roll(x, -1) - 2.0 * x + np.roll(x, 1)) / spacing**2
-    ddy = (np.roll(y, -1) - 2.0 * y + np.roll(y, 1)) / spacing**2
 
+    def derivatives(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        before, after = np.roll(values, 1), np.roll(values, -1)
+        return (after - before) / (2 * spacing), (after - 2 * values + before) / spacing**2
+
+    dx, ddx = derivatives(x)
+    dy, ddy = derivatives(y)
     speed_cubed = (dx**2 + dy**2) ** 1.5
-    curvature = np.zeros_like(x)
-    moving = speed_cubed > 1e-6
-    curvature[moving] = (dx * ddy - dy * ddx)[moving] / speed_cubed[moving]
-    return curvature
+    return np.divide(dx * ddy - dy * ddx, speed_cubed, out=np.zeros_like(x), where=speed_cubed > 1e-6)

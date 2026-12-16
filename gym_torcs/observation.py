@@ -28,13 +28,17 @@ STATE_SIZE = 39
 
 def state_vector(s: Sensors, curvature: np.ndarray) -> np.ndarray:
     """State without noise or clipping. curvature holds the values at LOOKAHEAD_DISTANCES."""
-    return np.concatenate([
-        np.array([s["speedX"], s["speedY"]]) / MAX_SPEED,
-        np.array([s["accelX"], s["accelY"]]) / MAX_ACCEL,
-        [s["rpm"] / MAX_RPM * 2.0 - 1.0],
-        [s["angle"] / MAX_ANGLE],
-        [s["trackPos"]],
-        np.array(s["track"]) / MAX_TRACK * 2.0 - 1.0,
-        [racing_line_offset(s)],
-        np.asarray(curvature) / MAX_CURVATURE,
-    ]).astype(np.float32)
+    state = np.empty(STATE_SIZE, dtype=np.float32)
+    state[:7] = (
+        s["speedX"] / MAX_SPEED,
+        s["speedY"] / MAX_SPEED,
+        s["accelX"] / MAX_ACCEL,
+        s["accelY"] / MAX_ACCEL,
+        s["rpm"] / MAX_RPM * 2.0 - 1.0,
+        s["angle"] / MAX_ANGLE,
+        s["trackPos"],
+    )
+    state[7:26] = np.asarray(s["track"]) / (MAX_TRACK / 2.0) - 1.0
+    state[26] = racing_line_offset(s)
+    state[27:] = np.asarray(curvature) / MAX_CURVATURE
+    return state

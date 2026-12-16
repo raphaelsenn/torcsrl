@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from math import cos, sin
+
 import numpy as np
 
 from gym_torcs.constants import MAX_SPEED, MIN_SPEED, OFF_TRACK_LIMIT, STALL_GRACE_STEPS
@@ -14,15 +16,12 @@ def racing_line_offset(s: Sensors) -> float:
 
 
 def progress_reward(s: Sensors) -> float:
-    """
-    Compute reward:
-        reward = cos(angle) - |sin(angle)| is from Lillicrap et al. (2015). It pays less when the car
+    """Reward forward progress and reduce it as the car strays from tita's line.
 
-    Taken from:
-    Formula RL: Deep Reinforcement Learning for Autonomous Racing using Telemetry Data, Remonda et al., 2022
-    https://arxiv.org/abs/2104.11106 
+    Adapted from Formula RL, Eq. 5 (https://arxiv.org/abs/2104.11106).
+    Here the heading penalty is symmetric and the line offset scales progress.
     """
-    heading = np.cos(s["angle"]) - abs(np.sin(s["angle"]))
+    heading = cos(s["angle"]) - abs(sin(s["angle"]))
     return float(s["speedX"] / MAX_SPEED * heading * (1.0 - abs(racing_line_offset(s))))
 
 
@@ -32,7 +31,7 @@ def failure(s: Sensors, prev: Sensors, steps: int) -> str | None:
         return "crashed"
     if abs(s["trackPos"]) > OFF_TRACK_LIMIT:
         return "off_track"
-    if np.cos(s["angle"]) < 0.0:
+    if cos(s["angle"]) < 0.0:
         return "backwards"
     if steps > STALL_GRACE_STEPS and s["speedX"] < MIN_SPEED:
         return "stalled"

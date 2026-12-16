@@ -1,127 +1,150 @@
 # gym_torcs
 
-Gymnasium environment for TORCS (The Open Car Racing Simulator).
+Gymnasium environment for TORCS (`TorcsSCR-v0`).
 
 ## Usage
 
+### Headless
+
 ```python
-import gymnasium as gym
-import gym_torcs
-from gym_torcs import HistoryWrapper, TrackSpec
+from gym_torcs import TorcsEnv, TrackSpec
 
-env = gym.make("TorcsSCR-v0", port=3001, track=TrackSpec("forza", "road"))
-env = HistoryWrapper(env, horizon_obs=3, horizon_act=3)
+env = TorcsEnv(port=3001, track=TrackSpec("forza"))
+obs, info = env.reset()
 
-obs, info = env.reset(seed=0)
-action = env.action_space.sample()
-obs, reward, terminated, truncated, info = env.step(action)
+while True:
+    action = env.action_space.sample()
+    obs, reward, terminated, truncated, info = env.step(action)
+    if terminated or truncated:
+        break
+
+print(info["end_reason"])
+env.close()
 ```
 
-Each env drives one SCR slot (so every env needs its own port in `3001..3010`).
+### Vision
 
-## Parameters
+```python
+from gym_torcs import TorcsEnv, TrackSpec
 
-| Parameter           | Default            | Meaning                                                                 |
-| ------------------- | ------------------ | ----------------------------------------------------------------------- |
-| `render_mode`       | `None`             | `None` runs TORCS headless, `"human"` opens the window                  |
-| `port`              | `3001`             | UDP port of the SCR driver slot                                         |
-| `track`             | `michigan` (oval)  | `TrackSpec`; `reset(options={"track": ...})` switches it                |
-| `laps`              | `20`               | laps of the TORCS race                                                  |
-| `vision`            | `False`            | also return a camera image (needs `render_mode="human"`)                |
-| `image_shape`       | `(64, 64)`         | (height, width) of the camera image                                     |
-| `observation_noise` | `0.01`             | std of the Gaussian noise added to the state                            |
-| `max_steps`         | `25_000`           | truncate after this many steps (20 ms each)                             |
-| `truncate_on_lap`   | `True`             | truncate when a lap is completed                                        |
-| `random_start`      | `0.0`              | chance that tita first drives the car to a random point on the lap      |
-| `failure_reward`    | `-100`             | reward for crashing, leaving the track or turning backwards             |
-| `stall_reward`      | `-200`             | reward for standing still                                               |
-| `racing_line_dir`   | `data/`            | one racing line CSV per track for curvature and random starts           |
+env = TorcsEnv(port=3001, track=TrackSpec("forza"), render_mode="human", vision=True)
+obs, info = env.reset()
+
+while True:
+    action = env.action_space.sample()
+    obs, reward, terminated, truncated, info = env.step(action)
+    state = obs["state"]  # (39,)
+    image = obs["image"]  # (64, 64, 3) RGB
+    if terminated or truncated:
+        break
+
+print(info["end_reason"])
+env.close()
+```
 
 ## Spaces
 
-|                                    |                                                                                         |
-| ---------------------------------- | --------------------------------------------------------------------------------------- |
-| Action Space                       | `Box(-1.0, 1.0, (2,), float32)`                                                         |
-| Observation Space                  | `Box(-1.0, 1.0, (39,), float32)`                                                        |
-| Observation Space (`vision=True`)  | `Dict("state": Box(-1.0, 1.0, (39,), float32), "image": Box(0, 255, (H, W, 3), uint8))` |
+| Value | Shape | Type | Range |
+| --- | --- | --- | --- |
+| Action | `(2,)` | `float32` | `[-1, 1]` |
+| `obs` (with vision, `obs["state"]`) | `(39,)` | `float32` | `[-1, 1]` |
+| `obs["image"]` (vision only) | `(H, W, 3)` | `uint8` | RGB, `[0, 255]` |
 
 ### Actions
 
-Gas and brake share one axis, so they are never pressed together. Gears are shifted automatically.
+| Index | Control | `-1` | `0` | `+1` |
+| --- | --- | --- | --- | --- |
+| 0 | Steering | Full right | Straight | Full left |
+| 1 | Throttle | Full brake | Coast | Full throttle |
 
-| Num | Action                                                          | Min  | Max |
-| --- | --------------------------------------------------------------- | ---- | --- |
-| 0   | Steering, `-1` is full right, `1` is full left                  | -1.0 | 1.0 |
-| 1   | Throttle, `1` is full throttle, `0` coasts, `-1` is full brake  | -1.0 | 1.0 |
+Gears shift automatically.
 
 ### Observations
 
-All sensors are scaled to `[-1, 1]`. Gaussian noise (`observation_noise=0.01`) is added afterwards and the result is clipped back to `[-1, 1]`.
-
-| Num   | Observation                                                                        | Scaled from          |
-| ----- | ---------------------------------------------------------------------------------- | -------------------- |
-| 0-1   | Speed along the car's x, y axes                                                    | ±250 km/h            |
-| 2-3   | Acceleration along the car's x, y axes                                             | ±50 m/s²             |
-| 4     | Engine rpm                                                                         | 0 – 10,000 rpm       |
-| 5     | Angle between the car's heading and the track axis (clipped)                       | ±π/6 rad             |
-| 6     | Lateral position on the track, `-1` is the right edge, `1` the left edge           | track width          |
-| 7-25  | 19 track edge range finders at -45°, -19°, -12°, -7°, -4°, -2.5°, -1.7°, -1°, -0.5°, 0°, 0.5°, 1°, 1.7°, 2.5°, 4°, 7°, 12°, 19°, 45° | 0 – 200 m |
-| 26    | Lateral offset from the racing line of the `tita` robot                            | ±2 track half-widths |
-| 27-38 | Racing line curvature 0, 25, 50, ..., 275 m ahead of the car                       | ±0.08 1/m (12.5 m radius) |
-
-
-## Vision
-
-```python
-env = gym.make("TorcsSCR-v0", render_mode="human", vision=True, image_shape=(64, 64))
-obs, info = env.reset()
-obs["state"]  # (39,) float32
-obs["image"]  # (64, 64, 3) uint8 RGB
-```
+| Index | State | Scaled to `[-1, 1]` from |
+| --- | --- | --- |
+| 0–1 | Forward and lateral speed | ±250 km/h |
+| 2–3 | Forward and lateral acceleration | ±50 m/s² |
+| 4 | Engine speed | 0–10,000 rpm |
+| 5 | Heading relative to the track | ±30° |
+| 6 | Track position | −1 at right edge, +1 at left edge |
+| 7–25 | Distance to track edge along [19 rays](constants.py) from −45° to +45° | 0–200 m |
+| 26 | Offset from `tita`’s racing line | ±1 track width |
+| 27–38 | Racing line curvature every 25 m from 0 to 275 m ahead | ±0.08 m⁻¹ |
 
 ## Reward
 
-The reward per TORCS step is
-
-```python
-# θ is the angle between the car and the track axis (in rad)
-# d the distance to tita racing line (in track widths)
-(speed / 250 km/h) * (cos θ - |sin θ|) * (1 - d) 
+```text
+# speedX in km/h, angle in radians, offset in track widths
+offset = (trackPos - titaLineTrackPos) / 2
+progress = (speedX / 250) * (cos(angle) - abs(sin(angle))) * (1 - abs(offset))
 ```
 
-
-| Failure                                         | `end_reason` | Reward                         |
-| ----------------------------------------------- | ------------ | ------------------------------ |
-| damage taken                                    | `crashed`    | `failure_reward` (default -100) |
-| car center beyond a track edge (`\|trackPos\| > 1.1`) | `off_track` | `failure_reward`        |
-| car pointing more than 90° away from the track  | `backwards`  | `failure_reward`               |
-| slower than 5 km/h after the first 100 steps    | `stalled`    | `stall_reward` (default -200)  |
-
-A stall costs more than a crash because braking to a stop takes ~150 steps. Discounted with
-γ = 0.997, a -100 stall would look like -64 when the agent starts braking, cheaper than
-crashing, and agents learn to stop in front of corners they cannot take yet.
-
-The off-track limit is 1.1 instead of 1 because tita counts a kerb on the inside of a corner as
-1.5 m of extra track and cuts across it (it reaches 1.002 in aalborg's last hairpin). While
-`1 < |trackPos| <= 1.1`, the range finders (observations 7-25) read `-1`.
+| `info["end_reason"]` | Condition | Episode flag | Reward |
+| --- | --- | --- | --- |
+| `None` | Still driving | Neither | Progress |
+| `crashed` | Damage increased | `terminated` | `failure_reward` |
+| `off_track` | `abs(trackPos) > 1.1` | `terminated` | `failure_reward` |
+| `backwards` | Heading error over 90° | `terminated` | `failure_reward` |
+| `stalled` | Forward speed below 5 km/h after 100 steps | `terminated` | `stall_reward` |
+| `lap_completed` | Finished a lap with `truncate_on_lap=True` | `truncated` | Progress |
+| `max_steps` | Reached the step limit | `truncated` | Progress |
+| `race_over`, `torcs_timeout` | Race ended or TORCS stopped responding | `truncated` | 0 |
 
 ## Info
 
-`reset` and `step` return the same keys; `reset` also adds `track` and `track_length`.
+| Key | Meaning |
+| --- | --- |
+| `expert_action` | `tita`’s next action |
+| `end_reason` | [Episode outcome](#reward) |
+| `episode_steps` | Steps since reset |
+| `lap_completed`, `laps_completed` | Finished a lap this step, total laps this episode |
+| `lap_time`, `current_lap_time` | Last completed lap and current lap (s) |
+| `distance_raced`, `distance_from_start` | Distance driven and position along the lap (m) |
+| `speed`, `track_position` | Forward speed (km/h) and lateral position |
+| `position_x`, `position_y` | World coordinates (m) |
+| `damage`, `damage_delta` | Total damage and damage this step |
+| `track`, `track_length` (reset only) | Name and category, length in metres (`None` without a CSV) |
+| `random_start` (reset only) | Whether the episode started at a random point |
 
-| Key                   | Meaning                                                                                  |
-| --------------------- | ---------------------------------------------------------------------------------------- |
-| `end_reason`          | `"crashed"`, `"off_track"`, `"backwards"`, `"stalled"` (terminated), `"lap_completed"`, `"max_steps"`, `"torcs_timeout"`, `"race_over"` (truncated), `None` while running |
-| `lap_completed`       | a lap was completed in this step                                                         |
-| `laps_completed`      | laps completed in this episode                                                           |
-| `lap_time`            | time of the last completed lap in s, 0 before the first                                  |
-| `current_lap_time`    | time since the start of the current lap in s                                             |
-| `episode_steps`       | steps taken in this episode                                                              |
-| `distance_raced`      | distance driven since the start in m                                                     |
-| `distance_from_start` | distance along the track from the start line in m                                        |
-| `speed`               | forward speed in km/h                                                                    |
-| `track_position`      | lateral position, `-1` is the right edge, `1` the left edge                              |
-| `position_x`, `position_y` | global position of the car in m                                                     |
-| `damage`, `damage_delta` | total damage, and damage taken in this step                                           |
-| `expert_action`       | the action the `tita` robot would take, in this env's action format                      |
+## Parameters
 
+| `TorcsEnv` argument | Default | Effect |
+| --- | --- | --- |
+| `track` | `TrackSpec("michigan")` | Switch with `env.reset(options={"track": TrackSpec("forza")})` |
+| `laps` | `20` | Laps per TORCS race |
+| `truncate_on_lap` | `True` | End the episode after one lap |
+| `max_steps` | `25_000` | Episode limit in 20 ms steps |
+| `random_start` | `0.0` | Probability of starting partway through a lap (requires a [racing line](#racing-lines)) |
+| `racing_line_dir` | `data/` | Directory of `<track>.csv` files |
+| `observation_noise` | `0.01` | Gaussian noise standard deviation before clipping the state |
+| `failure_reward` | `-100` | Crash, off track or backwards |
+| `stall_reward` | `-200` | Stall penalty |
+| `render_mode` | `None` | Headless by default, `"human"` opens a window using `xte` |
+| `vision` | `False` | Add RGB frames in `"human"` mode. One camera at a time (System V shared memory). |
+| `image_shape` | `(64, 64)` | Height and width, up to `(480, 640)` |
+| `port` | `3001` | Unique UDP port per environment, 3001–3010 |
+| `host` | `"127.0.0.1"` | SCR server address |
+| `executable` | `"torcs"` | Launcher on `PATH` or path to the executable |
+| `startup_sleep` | `0.0` | Extra seconds before connecting |
+| `verbose` | `False` | Show TORCS output |
+
+## Wrappers
+
+| [Wrapper](wrappers.py) | Effect |
+| --- | --- |
+| `ActionRepeatWrapper(env, repeats=2)` | Repeat each action twice (25 Hz) and sum rewards |
+| `HistoryWrapper(env, horizon_obs=3, horizon_act=2)` | Stack three states and two past actions, oldest first |
+| `RandomTrackWrapper(env, tracks)` | Sample uniformly each episode. Seed the first reset for reproducible draws. |
+| `TimedTrackSelectionWrapper(env, tracks, switch_every_steps=1)` | Cycle through tracks in order, one per episode |
+
+Both track wrappers switch on the first reset after `switch_every_steps` agent steps.
+
+## Racing lines
+
+Without a CSV, the car starts on the grid and TORCS supplies curvature.
+To enable random starts on Forza, install the [experiment dependencies](../README.md#install) and record `data/forza.csv`.
+
+```bash
+python scripts/collect_racing_lines.py forza --laps 10
+```
