@@ -116,7 +116,7 @@ progress = (speedX / 250) * (cos(angle) - abs(sin(angle))) * (1 - abs(offset))
 | `truncate_on_lap` | `True` | End the episode after one lap |
 | `max_steps` | `25_000` | Episode limit in 20 ms steps |
 | `random_start` | `0.0` | Probability of starting partway through a lap (requires a [racing line](#racing-lines)) |
-| `racing_line_dir` | `data/` | Directory of `<track>.csv` files |
+| `racing_line_dir` | `racing_lines/` | Directory of `<track>.csv` files |
 | `observation_noise` | `0.01` | Gaussian noise standard deviation before clipping the state |
 | `failure_reward` | `-100` | Crash, off track or backwards |
 | `stall_reward` | `-200` | Stall penalty |
@@ -143,7 +143,7 @@ Both track wrappers switch on the first reset after `switch_every_steps` agent s
 ## Racing lines
 
 Without a CSV, the car starts on the grid and TORCS supplies curvature.
-To enable random starts on Forza, install the [experiment dependencies](../README.md#install) and record `data/forza.csv`.
+To enable random starts on Forza, install the [experiment dependencies](../README.md#install) and record `racing_lines/forza.csv`.
 
 ```bash
 python scripts/collect_racing_lines.py forza --laps 10

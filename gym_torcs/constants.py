@@ -5,9 +5,9 @@ from pathlib import Path
 
 DEFAULT_TORCS_EXECUTABLE = "torcs"  # Resolve the launcher on PATH.
 
-# Editable installs share the recorder's data directory. Wheels use ./data.
+# Editable installs use the repository's racing_lines/ directory. Wheels use ./racing_lines/.
 _ROOT = Path(__file__).resolve().parents[1]
-RACING_LINE_DIR = _ROOT / "data" if (_ROOT / "setup.py").is_file() else Path("data")
+RACING_LINE_DIR = (_ROOT if (_ROOT / "setup.py").is_file() else Path(".")) / "racing_lines"
 
 # The default 10 ms action timeout is too short to train between steps.
 CLIENT_TIMEOUT_US = 1_000_000
