@@ -221,22 +221,24 @@ class RLAlgorithm(ABC):
         returns = [s.latest.episode_return for s in self.eval_stats.values() if s.latest is not None]
         return float(np.mean(returns)) if returns else -float("inf")
 
-    def checkpoint_dir(self) -> str:
+    def _run_name(self, algo_name: str) -> str:
+        return f"{algo_name}-lr_pi{self.lr_actor}-lr_q{self.lr_critic}-seed{self.seed}"
+
+    def run_dir(self) -> str:
         algo_name = self.__class__.__name__.lower()
-        run_name = f"{algo_name}-lr_pi{self.lr_actor}-lr_q{self.lr_critic}-seed{self.seed}"
-        save_dir = os.path.join("checkpoints", algo_name, run_name)
-        os.makedirs(save_dir, exist_ok=True)
-        return save_dir
+        run_dir = os.path.join("runs", algo_name, self._run_name(algo_name))
+        os.makedirs(run_dir, exist_ok=True)
+        return run_dir
 
     def save_best(self) -> None:
         """Overwrite <name>-<algorithm>-best.pt with the current networks."""
         algo_name = self.__class__.__name__.lower()
-        save_dir = self.checkpoint_dir()
+        run_dir = self.run_dir()
 
         for name, net in self.checkpoint_networks().items():
-            torch.save(net.state_dict(), os.path.join(save_dir, f"{name}-{algo_name}-best.pt"))
+            torch.save(net.state_dict(), os.path.join(run_dir, f"{name}-{algo_name}-best.pt"))
 
-        with open(os.path.join(save_dir, "best.txt"), "w") as f:
+        with open(os.path.join(run_dir, "best.txt"), "w") as f:
             f.write(f"step {self.best_eval_step}\nmean_eval_return {self.best_eval_return}\n")
 
         if self.verbose:
@@ -244,16 +246,14 @@ class RLAlgorithm(ABC):
 
     def save(self) -> None:
         algo_name = self.__class__.__name__.lower()
-        save_dir = self.checkpoint_dir()
-        run_name = os.path.basename(save_dir)
+        run_dir = self.run_dir()
 
         for name, net in self.checkpoint_networks().items():
-            torch.save(net.state_dict(), os.path.join(save_dir, f"{name}-{algo_name}-{self.global_step_counter}.pt"))
+            torch.save(net.state_dict(), os.path.join(run_dir, f"{name}-{algo_name}-{self.global_step_counter}.pt"))
         
         for track_key, stats in self.eval_stats.items():
             safe_track_key = track_key.replace("/", "_")
-            save_dir = os.path.join("checkpoints", algo_name, run_name, f"eval_stats_{safe_track_key}.csv")
-            stats.to_csv(save_dir)
+            stats.to_csv(os.path.join(run_dir, f"eval_stats_{safe_track_key}.csv"))
 
 
 class OffPolicyAlgorithm(RLAlgorithm, ABC):
