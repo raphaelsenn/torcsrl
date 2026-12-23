@@ -98,20 +98,20 @@ agent.train(TRAINING_STEPS)
 
 ## Experiment
 
-* DDPG, TD3, SAC and TD7 were each trained for 5M environment steps on 12 training tracks
-and validated on 6 held-out tracks
+* DDPG, TD3, SAC and TD7 were each trained for 1M environment steps on 6 training tracks
+and validated on 12 held-out tracks
 
 * In this experiment the agent drove one training track at a time and moved on to the next one every 25,000 steps
 
-* Every 10,000 steps the policy is evaluated for one episode on each of the 18 tracks (12 training + 6 validation)
+* Every 10,000 steps the policy is evaluated for one episode on each of the 18 tracks (6 training + 12 validation)
 
 * At the beginning of training the replay buffer is filled with 25,000 transitions from the `tita` expert bot with added Gaussian noise.
 
 
 | Split | Tracks |
 | --- | --- |
-| Training (12) | e-track-4, forza, g-track-1, wheel-1, eroad, g-track-3, wheel-2, corkscrew, street-1, e-track-2, alpine-1, aalborg |
-| Validation (6) | michigan, g-track-2, e-track-6, ruudskogen, brondehach, alpine-2 |
+| Training (6) | hidden-valley, street-1, e-track-2, alpine-1, alpine-2, aalborg |
+| Validation (12) |  michigan, forza, e-track-4, g-track-2, wheel-2, e-track-6, ruudskogen, brondehach, wheel-1, g-track-1, corkscrew, eroad |
 
 <p align="center">
   <img src="./assets/tracks_curvature.png">
