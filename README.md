@@ -2,11 +2,10 @@
 
 Model-free off-policy deep reinforcement learning on TORCS.
 
-<p align="center">
-  <img src="./assets/td3_racing_gif.gif">
-</p>
-
-<p align="center"> <em>Gif: Trained TD3 policy racing on Alpine-1.</em> </p>
+| | | |
+| -- | -- | -- |
+| ![gif_1](./assets/1.gif) | ![gif_2](./assets/2.gif) | ![gif_3](./assets/3.gif) | 
+| ![gif_4](./assets/4.gif) | ![gif_5](./assets/5.gif) | ![gif_6](./assets/6.gif) | 
 
 ## Algorithms
 
@@ -21,28 +20,49 @@ Model-free off-policy deep reinforcement learning on TORCS.
 
 ## Usage
 
-Before training, record the racing lines the environment needs (see [`gym_torcs/README.md`](gym_torcs/README.md#racing-lines)):
+For a first drive, follow the [environment quick start](gym_torcs/README.md#usage).
+The environment uses the simulator's curvature estimates until you record a racing line.
+For training with random starts, record the [racing lines](gym_torcs/README.md#racing-lines)
+for the experiment tracks. The look-ahead features draw on [Formula RL](https://arxiv.org/abs/2104.11106)
+and [Assetto Corsa Gym](https://arxiv.org/abs/2407.16680).
 
 ```bash
 python scripts/collect_racing_lines.py --laps 10
 ```
 
+The recorder saves one CSV per track in `racing_lines/`, for example `racing_lines/forza.csv`.
+
 ### Training
 
 ```python
 from gym_torcs import TorcsEnv, TrackSpec
-from gym_torcs import HistoryWrapper, ActionRepeatWrapper, TimedTrackSelectionWrapper
-from torcsrl import TD3
+from gym_torcs import HistoryWrapper, ActionRepeatWrapper, RandomTrackWrapper, TimedTrackSelectionWrapper
+from torcsrl import TD3 # or TD7, SAC, DDPG, ...
 
-# Select training tracks
-TRAIN_TRACKS = [TrackSpec(name) for name in ["alpine-1", "aalborg", "street-1", "forza", "wheel-1", "wheel-2"]]
 
-# Select validation tracks
-VAL_TRACKS = [TrackSpec(name) for name in ["g-track-2", "brondehach", "alpine-2"]]
+# Training tracks ordered by difficulty (NOTE: difficulty = my own experience playing TORCS :D)
+# 6 training tracks
+TRAIN_TRACKS = [TrackSpec(name) for name in [
+    "hidden-valley", "street-1", "e-track-2", "alpine-1", "alpine-2", "aalborg"
+]]
+
+# Validation tracks ordered by difficulty
+# 12 validation tracks
+VAL_TRACKS = [TrackSpec(name) for name in [
+    "michigan", "forza", "e-track-4", "g-track-2", "wheel-2",
+    "e-track-6", "ruudskogen", "brondehach", "wheel-1",
+    "g-track-1", "corkscrew", "eroad"
+]]
+
+# Agent steps per run, excluding replay buffer warm-up.
+TRAINING_STEPS = 1_000_000
+
+# Horizon = 1 / (1 - gamma) = ~100 steps at 12.5 Hz = ~8s
+GAMMA = 0.99
 
 # Repeat actions for this many steps
-# ACTION_REPEAT = 2 reduces 50Hz to 25Hz
-ACTION_REPEAT = 2
+# ACTION_REPEAT = 4 reduces 50Hz to 12.5Hz
+ACTION_REPEAT = 4
 
 # History observation wrapper settings
 #
@@ -53,7 +73,7 @@ ACTION_REPEAT = 2
 # https://github.com/araffin/learning-to-drive-in-5-minutes 
 HISTORY_OBS, HISTORY_ACT = 3, 3
 
-# Agent drives one track at a time and switches to the next track every 25k steps.
+# Draw a track on the first reset after 25,000 environment steps.
 TRAIN_SWITCH_EVERY_STEPS = 25_000
 
 # Share of training episodes that start somewhere on the lap instead of the grid.
@@ -64,19 +84,13 @@ TRAIN_RANDOM_START = 0.5
 train_env = TorcsEnv(port=3001, track=TRAIN_TRACKS[0], random_start=TRAIN_RANDOM_START)
 train_env = ActionRepeatWrapper(train_env, ACTION_REPEAT)
 train_env = HistoryWrapper(train_env, HISTORY_OBS, HISTORY_ACT)
-train_env = TimedTrackSelectionWrapper(train_env, TRAIN_TRACKS, switch_every_steps=TRAIN_SWITCH_EVERY_STEPS)
+train_env = RandomTrackWrapper(train_env, TRAIN_TRACKS, switch_every_steps=TRAIN_SWITCH_EVERY_STEPS, replace=False)
 
 # Validation env
 val_env = TorcsEnv(port=3002, track=VAL_TRACKS[0])
 val_env = ActionRepeatWrapper(val_env, ACTION_REPEAT)
 val_env = HistoryWrapper(val_env, HISTORY_OBS, HISTORY_ACT)
 val_env = TimedTrackSelectionWrapper(val_env, TRAIN_TRACKS + VAL_TRACKS, switch_every_steps=1)
-
-# Horizon = 1 / (1 - gamma) = ~167 steps at 25 Hz = ~6.67s
-GAMMA = 0.994
-
-# Number of env steps
-TRAINING_STEPS = 5_000_000
 
 agent = TD3(train_env, val_env, ac_kwargs={"h1_dim": 256, "h2_dim": 256}, gamma=GAMMA, device="cuda")
 agent.train(TRAINING_STEPS)
@@ -87,7 +101,7 @@ agent.train(TRAINING_STEPS)
 * DDPG, TD3, SAC and TD7 were each trained for 5M environment steps on 12 training tracks
 and validated on 6 held-out tracks
 
-* The agent drives one training track at a time and moves on to the next one every 25,000 steps
+* In this experiment the agent drove one training track at a time and moved on to the next one every 25,000 steps
 
 * Every 10,000 steps the policy is evaluated for one episode on each of the 18 tracks (12 training + 6 validation)
 
@@ -139,15 +153,15 @@ Shared by all algorithms:
 
 | Setting | Value |
 | --- | --- |
-| Timesteps | 5,000,000 |
-| Action repeat | 2 (25 Hz) |
+| Timesteps | 1,000,000 |
+| Action repeat | 4 (12.5 Hz) |
 | History (obs / actions) | 3 / 3 |
 | Track switch every | 25,000 steps |
 | Random start probability | 0.5 (training only) |
 | Optimizer | Adam |
-| Discount γ | 0.994 (horizon ≈ 167 steps ≈ 6.7 s) |
+| Discount γ | 0.99 (horizon = 100 steps ≈ 8.0 s) |
 | Batch size | 256 |
-| Buffer size | 5,000,000 |
+| Buffer size | 1,000,000 |
 | Warmup | 25,000 steps, noisy `tita` expert |
 | Evaluation | every 10,000 steps, 1 episode per track |
 
@@ -155,8 +169,8 @@ Per algorithm:
 
 | Algorithm | Actor LR | Critic LR | Other LR | Hidden units | Polyak τ | Policy delay | Exploration | Extra |
 | --- | ---: | ---: | --- | --- | ---: | ---: | --- | --- |
-| DDPG | 3e-4 | 3e-4 | – | 512, 512 | 0.005 | 2 | Gaussian, σ = 0.1 | – |
-| TD3 | 3e-4 | 3e-4 | – | 512, 512 | 0.005 | 2 | Gaussian, σ = 0.1 | target noise σ = 0.2, clip 0.5 |
+| DDPG | 3e-4 | 3e-4 | – | 256, 256 | 0.005 | 2 | Gaussian, σ = 0.1 | – |
+| TD3 | 3e-4 | 3e-4 | – | 256, 256 | 0.005 | 2 | Gaussian, σ = 0.1 | target noise σ = 0.2, clip 0.5 |
 | SAC | 3e-4 | 3e-4 | α: 3e-4 | 256, 256 | 0.005 | – | stochastic policy | learned temperature α |
 | TD7 | 3e-4 | 3e-4 | encoder: 3e-4 | 256 (z<sub>s</sub> dim 256) | – (hard update every 250 steps) | 2 | Gaussian, σ = 0.1 | LAP (α = 0.4, min priority 1), target noise σ = 0.2, clip 0.5 |
 
@@ -261,7 +275,7 @@ sudo make datainstall
 You should now be able to start TORCS with:
 
 ```bash
-sudo torcs
+torcs
 ```
 
 ### 2. `torcsrl`
