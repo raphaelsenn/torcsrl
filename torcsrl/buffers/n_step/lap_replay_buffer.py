@@ -2,10 +2,11 @@ from typing import Tuple
 import numpy as np
 import torch
 
-from torcsrl.buffers.base import BufferBase
+from torcsrl.buffers.n_step.replay_buffer import NStepReplayBuffer
+from torcsrl.buffers.replay_buffer import ReplayAugmentation
 
 
-class NStepLapReplayBuffer(BufferBase):
+class NStepLapReplayBuffer(NStepReplayBuffer):
     """
     Loss-Adjusted Prioritized Experience Replay.
     
@@ -17,10 +18,11 @@ class NStepLapReplayBuffer(BufferBase):
             action_dim: int, 
             capacity: int, 
             batch_size: int,
-            device: str = "cpu"
+            device: str = "cpu",
+            *,
+            augmentation: ReplayAugmentation | None = None,
     ) -> None:
-        super().__init__(obs_dim, action_dim, capacity, batch_size, device)
-        self.steps = np.empty_like(self.dones)   # Only relevant if t + n > T
+        super().__init__(obs_dim, action_dim, capacity, batch_size, device, augmentation=augmentation)
         self.priorities = np.zeros_like(self.rewards)
         self.max_priority = 1.0
 
@@ -56,15 +58,7 @@ class NStepLapReplayBuffer(BufferBase):
         csum = torch.cumsum(torch.as_tensor(self.priorities[:self.size], dtype=torch.float32, device=self.device), 0)
         val = torch.rand(size=(batch_size,), device=self.device) * csum[-1]
         self.indices = torch.searchsorted(csum, val).cpu().numpy()
-        
-        obs_bt = torch.as_tensor(self.obs[self.indices], dtype=torch.float32, device=self.device)
-        actions_bt = torch.as_tensor(self.actions[self.indices], dtype=torch.float32, device=self.device)
-        rewards_bt = torch.as_tensor(self.rewards[self.indices], dtype=torch.float32, device=self.device)
-        obs_next_bt = torch.as_tensor(self.obs_next[self.indices], dtype=torch.float32, device=self.device)
-        dones_bt = torch.as_tensor(self.dones[self.indices], dtype=torch.float32, device=self.device)
-        steps_bt = torch.as_tensor(self.steps[self.indices], dtype=torch.float32, device=self.device)
-
-        return obs_bt, actions_bt, rewards_bt, obs_next_bt, dones_bt, steps_bt
+        return self._batch(self.indices)
     
     def update_priorities(self, priorities: torch.Tensor | np.ndarray) -> None:
         if isinstance(priorities, torch.Tensor):

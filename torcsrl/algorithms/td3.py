@@ -6,6 +6,7 @@ import torch.nn.functional as F
 import gymnasium as gym
 
 from torcsrl.algorithms.base import OffPolicyAlgorithm
+from torcsrl.buffers.replay_buffer import ReplayAugmentation
 from torcsrl.models.td3_networks import ActorMLP, CriticMLP
 
 
@@ -32,6 +33,7 @@ class TD3(OffPolicyAlgorithm):
         buffer_size: int = 1_000_000,
         buffer_start_size: int = 10_000,
         warmup: str = "random",
+        augmentation: ReplayAugmentation | None = None,
         batch_size: int = 256,
         exploration_noise: float = 0.1,
         noise_target_network: float = 0.2,
@@ -53,6 +55,7 @@ class TD3(OffPolicyAlgorithm):
             buffer_size=buffer_size,
             buffer_start_size=buffer_start_size,
             warmup=warmup,
+            augmentation=augmentation,
             batch_size=batch_size,
             gradient_steps=gradient_steps,
             save_every=save_every,

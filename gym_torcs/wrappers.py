@@ -45,15 +45,19 @@ class TimedTrackSelectionWrapper(gym.Wrapper):
 
 
 class RandomTrackWrapper(TimedTrackSelectionWrapper):
-    """Sample a track uniformly on the first reset and after each step interval.
+    """Draw a track on the first reset and after each step interval.
 
-    Draws happen only on reset and can repeat the current track. Pass a seed
-    on the first reset to reproduce the sequence independently of sensor noise.
+    Set replace=False to visit every track once per shuffled cycle. Seed the
+    first reset to reproduce the track order independently of sensor noise.
     """
 
-    def __init__(self, env: gym.Env, tracks: Iterable[TrackSpec], switch_every_steps: int = 1) -> None:
+    def __init__(
+        self, env: gym.Env, tracks: Iterable[TrackSpec], switch_every_steps: int = 1, *, replace: bool = True
+    ) -> None:
         super().__init__(env, tracks, switch_every_steps)
+        self.replace = replace
         self._track_rng = np.random.default_rng()
+        self._remaining: list[int] = []
 
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None):
         if seed is not None:
@@ -61,7 +65,11 @@ class RandomTrackWrapper(TimedTrackSelectionWrapper):
         return super().reset(seed=seed, options=options)
 
     def _next_track_index(self) -> int:
-        return int(self._track_rng.integers(len(self.tracks)))
+        if self.replace:
+            return int(self._track_rng.integers(len(self.tracks)))
+        if not self._remaining:
+            self._remaining = self._track_rng.permutation(len(self.tracks)).tolist()
+        return self._remaining.pop(0)
 
 
 class ActionRepeatWrapper(gym.Wrapper):

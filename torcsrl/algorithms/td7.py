@@ -7,6 +7,7 @@ import gymnasium as gym
 
 from torcsrl.buffers.lap_replay_buffer import LapReplayBuffer
 from torcsrl.algorithms.base import OffPolicyAlgorithm
+from torcsrl.buffers.replay_buffer import ReplayAugmentation
 from torcsrl.models.td7_networks import ActorMLP, CriticMLP, EncoderMLP
 
 
@@ -19,6 +20,8 @@ class TD7(OffPolicyAlgorithm):
     For SALE: State-Action Representation Learning for Deep Reinforcement Learning, Fujimoto et al., 2023
     https://arxiv.org/abs/2306.02451
     """
+    replay_buffer_cls = LapReplayBuffer
+
     def __init__(
         self,
         train_env: gym.Env,
@@ -34,6 +37,7 @@ class TD7(OffPolicyAlgorithm):
         buffer_size: int = 1_000_000,
         buffer_start_size: int = 10_000,
         warmup: str = "random",
+        augmentation: ReplayAugmentation | None = None,
         batch_size: int = 256,
         exploration_noise: float = 0.1,
         noise_target_network: float = 0.2,
@@ -56,6 +60,7 @@ class TD7(OffPolicyAlgorithm):
             buffer_size=buffer_size,
             buffer_start_size=buffer_start_size,
             warmup=warmup,
+            augmentation=augmentation,
             batch_size=batch_size,
             gradient_steps=gradient_steps,
             save_every=save_every,
@@ -72,14 +77,6 @@ class TD7(OffPolicyAlgorithm):
         self.target_update_freq = target_update_freq
         self.lap_alpha = lap_alpha
         self.lap_min_priority = lap_min_priority
-
-        self.replay_buffer = LapReplayBuffer(
-            obs_dim=self.obs_dim,
-            action_dim=self.action_dim,
-            capacity=buffer_size,
-            batch_size=batch_size,
-            device=device,
-        )
 
         self.exploration_noise = exploration_noise
         self.noise_tgt_net = noise_target_network

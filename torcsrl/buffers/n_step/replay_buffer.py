@@ -2,19 +2,21 @@ from typing import Tuple
 import numpy as np
 import torch
 
-from torcsrl.buffers.base import BufferBase
+from torcsrl.buffers.replay_buffer import ReplayAugmentation, ReplayBuffer
 
 
-class NStepReplayBuffer(BufferBase):
+class NStepReplayBuffer(ReplayBuffer):
     def __init__(
             self, 
             obs_dim: int, 
             action_dim: int, 
             capacity: int, 
             batch_size: int,
-            device: str = "cpu"
+            device: str = "cpu",
+            *,
+            augmentation: ReplayAugmentation | None = None,
     ) -> None:
-        super().__init__(obs_dim, action_dim, capacity, batch_size, device)
+        super().__init__(obs_dim, action_dim, capacity, batch_size, device, augmentation=augmentation)
         self.steps = np.empty_like(self.dones)   # Only relevant if t + n > T
 
     def push(
@@ -38,18 +40,7 @@ class NStepReplayBuffer(BufferBase):
         self.position = (pos + 1) % self.capacity 
         self.size = min(self.size + 1, self.capacity)
 
-    def sample(self) -> Tuple[torch.Tensor, ...]:
-        assert self.size >= self.batch_size, (
-            f"ReplayBuffer of size {self.size} can't sample batch of size {self.batch_size}."
-        )
-        batch_size = min(self.size, self.batch_size)
-        indices = np.random.randint(0, self.size, size=batch_size, dtype=np.int64)
-
-        obs_bt = torch.as_tensor(self.obs[indices], dtype=torch.float32, device=self.device)
-        actions_bt = torch.as_tensor(self.actions[indices], dtype=torch.float32, device=self.device)
-        rewards_bt = torch.as_tensor(self.rewards[indices], dtype=torch.float32, device=self.device)
-        obs_next_bt = torch.as_tensor(self.obs_next[indices], dtype=torch.float32, device=self.device)
-        dones_bt = torch.as_tensor(self.dones[indices], dtype=torch.float32, device=self.device)
+    def _batch(self, indices: np.ndarray) -> Tuple[torch.Tensor, ...]:
+        batch = super()._batch(indices)
         steps_bt = torch.as_tensor(self.steps[indices], dtype=torch.float32, device=self.device)
-
-        return obs_bt, actions_bt, rewards_bt, obs_next_bt, dones_bt, steps_bt
+        return (*batch, steps_bt)

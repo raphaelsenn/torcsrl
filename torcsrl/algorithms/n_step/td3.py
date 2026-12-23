@@ -9,6 +9,7 @@ import numpy as np
 
 from torcsrl.buffers.n_step.replay_buffer import NStepReplayBuffer
 from torcsrl.algorithms.base import OffPolicyAlgorithm
+from torcsrl.buffers.replay_buffer import ReplayAugmentation
 from torcsrl.models.td3_networks import ActorMLP, CriticMLP
 
 
@@ -22,6 +23,8 @@ class NStepTD3(OffPolicyAlgorithm):
     https://arxiv.org/abs/1802.09477   
     
     """  
+    replay_buffer_cls = NStepReplayBuffer
+
     def __init__(
         self,
         train_env: gym.Env,
@@ -36,6 +39,7 @@ class NStepTD3(OffPolicyAlgorithm):
         buffer_size: int = 1_000_000,
         buffer_start_size: int = 10_000,
         warmup: str = "random",
+        augmentation: ReplayAugmentation | None = None,
         batch_size: int = 256,
         exploration_noise: float = 0.1,
         noise_target_network: float = 0.2,
@@ -57,6 +61,7 @@ class NStepTD3(OffPolicyAlgorithm):
             buffer_size=buffer_size,
             buffer_start_size=buffer_start_size,
             warmup=warmup,
+            augmentation=augmentation,
             batch_size=batch_size,
             gradient_steps=gradient_steps,
             save_every=save_every,
@@ -70,14 +75,6 @@ class NStepTD3(OffPolicyAlgorithm):
         self.lr_critic = lr_critic
         self.policy_delay = policy_delay
         self.n_steps = n_steps
-
-        self.replay_buffer = NStepReplayBuffer(
-            obs_dim=self.obs_dim,
-            action_dim=self.action_dim,
-            capacity=buffer_size,
-            batch_size=batch_size,
-            device=device,
-        )
 
         self.exploration_noise = exploration_noise
         self.noise_tgt_net = noise_target_network

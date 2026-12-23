@@ -2,7 +2,7 @@ from typing import Tuple
 import numpy as np
 import torch
 
-from torcsrl.buffers.base import BufferBase
+from torcsrl.buffers.replay_buffer import ReplayAugmentation, ReplayBuffer
 
 
 """
@@ -13,7 +13,7 @@ NOTE: This code is taken from:
 """
 
 
-class LapReplayBuffer(BufferBase):
+class LapReplayBuffer(ReplayBuffer):
     """
     Loss-Adjusted Prioritized Experience Replay.
     
@@ -25,9 +25,11 @@ class LapReplayBuffer(BufferBase):
             action_dim: int, 
             capacity: int, 
             batch_size: int,
-            device: str = "cpu"
+            device: str = "cpu",
+            *,
+            augmentation: ReplayAugmentation | None = None,
     ) -> None:
-        super().__init__(obs_dim, action_dim, capacity, batch_size, device)
+        super().__init__(obs_dim, action_dim, capacity, batch_size, device, augmentation=augmentation)
         # Kept on the device: sampling takes a cumsum over all priorities every gradient step,
         # and copying a numpy array of up to `capacity` floats to the device each time is slow.
         self.priorities = torch.zeros(capacity, dtype=torch.float32, device=self.device)
@@ -65,14 +67,7 @@ class LapReplayBuffer(BufferBase):
         # Float rounding in the cumsum can push searchsorted one past the end
         self.indices_t = torch.searchsorted(csum, val).clamp_(max=self.size - 1)
         self.indices = self.indices_t.cpu().numpy()
-        
-        obs_bt = torch.as_tensor(self.obs[self.indices], dtype=torch.float32, device=self.device)
-        actions_bt = torch.as_tensor(self.actions[self.indices], dtype=torch.float32, device=self.device)
-        rewards_bt = torch.as_tensor(self.rewards[self.indices], dtype=torch.float32, device=self.device)
-        obs_next_bt = torch.as_tensor(self.obs_next[self.indices], dtype=torch.float32, device=self.device)
-        dones_bt = torch.as_tensor(self.dones[self.indices], dtype=torch.float32, device=self.device)
-
-        return obs_bt, actions_bt, rewards_bt, obs_next_bt, dones_bt
+        return self._batch(self.indices)
     
     def update_priorities(self, priorities: torch.Tensor | np.ndarray) -> None:
         priorities = torch.as_tensor(priorities, dtype=torch.float32, device=self.device).detach().view(-1)

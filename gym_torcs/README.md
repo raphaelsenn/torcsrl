@@ -33,7 +33,7 @@ obs, info = env.reset()
 while True:
     action = env.action_space.sample()
     obs, reward, terminated, truncated, info = env.step(action)
-    state = obs["state"]  # (39,)
+    state = obs["state"]  # (40,)
     image = obs["image"]  # (64, 64, 3) RGB
     if terminated or truncated:
         break
@@ -47,7 +47,7 @@ env.close()
 | Value | Shape | Type | Range |
 | --- | --- | --- | --- |
 | Action | `(2,)` | `float32` | `[-1, 1]` |
-| `obs` (with vision, `obs["state"]`) | `(39,)` | `float32` | `[-1, 1]` |
+| `obs` (with vision, `obs["state"]`) | `(40,)` | `float32` | `[-1, 1]` |
 | `obs["image"]` (vision only) | `(H, W, 3)` | `uint8` | RGB, `[0, 255]` |
 
 ### Actions
@@ -63,14 +63,18 @@ Gears shift automatically.
 
 | Index | State | Scaled to `[-1, 1]` from |
 | --- | --- | --- |
-| 0–1 | Forward and lateral speed | ±250 km/h |
+| 0 | Forward speed | ±250 km/h |
+| 1 | Lateral speed | ±30 km/h |
 | 2–3 | Forward and lateral acceleration | ±50 m/s² |
 | 4 | Engine speed | 0–10,000 rpm |
 | 5 | Heading relative to the track | ±30° |
-| 6 | Track position | −1 at right edge, +1 at left edge |
+| 6 | Track position | ±1.2 in raw `trackPos` units (edges scale to approximately ±0.83) |
 | 7–25 | Distance to track edge along [19 rays](constants.py) from −45° to +45° | 0–200 m |
 | 26 | Offset from `tita`’s racing line | ±1 track width |
 | 27–38 | Racing line curvature every 25 m from 0 to 275 m ahead | ±0.08 m⁻¹ |
+| 39 | Sideslip angle | ±15° |
+
+Sideslip uses `atan2(speedY, speedX)` and defaults to zero below 5 km/h.
 
 ## Reward
 
@@ -136,6 +140,7 @@ progress = (speedX / 250) * (cos(angle) - abs(sin(angle))) * (1 - abs(offset))
 | `ActionRepeatWrapper(env, repeats=2)` | Repeat each action twice (25 Hz) and sum rewards |
 | `HistoryWrapper(env, horizon_obs=3, horizon_act=2)` | Stack three states and two past actions, oldest first |
 | `RandomTrackWrapper(env, tracks)` | Sample uniformly each episode. Seed the first reset for reproducible draws. |
+| `RandomTrackWrapper(env, tracks, replace=False)` | Visit each track once per cycle and shuffle again for the next cycle. |
 | `TimedTrackSelectionWrapper(env, tracks, switch_every_steps=1)` | Cycle through tracks in order, one per episode |
 
 Both track wrappers switch on the first reset after `switch_every_steps` agent steps.

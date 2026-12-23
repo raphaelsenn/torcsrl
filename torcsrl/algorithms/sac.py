@@ -8,8 +8,8 @@ from torch.distributions import Normal
 import gymnasium as gym
 import numpy as np
 
-from torcsrl.buffers.replay_buffer import ReplayBuffer
 from torcsrl.algorithms.base import OffPolicyAlgorithm
+from torcsrl.buffers.replay_buffer import ReplayAugmentation
 from torcsrl.models.sac_networks import ActorMLP, CriticMLP
 
 
@@ -36,6 +36,7 @@ class SAC(OffPolicyAlgorithm):
         buffer_size: int = 1_000_000,
         buffer_start_size: int = 10_000,
         warmup: str = "random",
+        augmentation: ReplayAugmentation | None = None,
         batch_size: int = 256,
         gradient_steps: int = 1,
         save_every: int = 10_000,
@@ -53,6 +54,7 @@ class SAC(OffPolicyAlgorithm):
             buffer_size=buffer_size,
             buffer_start_size=buffer_start_size,
             warmup=warmup,
+            augmentation=augmentation,
             batch_size=batch_size,
             gradient_steps=gradient_steps,
             save_every=save_every,
@@ -65,14 +67,6 @@ class SAC(OffPolicyAlgorithm):
         self.lr_actor = lr_actor
         self.lr_critic = lr_critic
         self.lr_alpha = lr_alpha
-
-        self.replay_buffer = ReplayBuffer(
-            obs_dim=self.obs_dim,
-            action_dim=self.action_dim,
-            capacity=buffer_size,
-            batch_size=batch_size,
-            device=device,
-        )
 
         self.actor = ActorMLP(self.obs_dim, self.action_space, **ac_kwargs).to(self.device)
         # NOTE: SAC does not have an actor target network like DDPG or TD3

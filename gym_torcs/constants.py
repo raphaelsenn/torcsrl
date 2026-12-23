@@ -18,9 +18,12 @@ SCR_NUM_SLOTS = 10
 
 # Scales used to bring the raw sensors to roughly [-1, 1].
 MAX_SPEED = 250.0           # km/h
+MAX_LATERAL_SPEED = 30.0    # km/h
 MAX_ACCEL = 50.0            # m/s^2
 MAX_ANGLE = pi / 6          # rad
+MAX_SIDESLIP = pi / 12      # rad (15 degrees)
 MAX_TRACK = 200.0           # m
+TRACK_POS_SCALE = 1.2       # Leave room for sensor noise beyond the off-track limit.
 MAX_RPM = 10_000.0
 MAX_CURVATURE = 0.08        # 1/m (12.5 m radius, just tighter than aalborg's sharpest hairpin)
 

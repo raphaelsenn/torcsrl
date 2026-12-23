@@ -10,7 +10,7 @@ import gymnasium as gym
 
 from torcsrl.models.base import Actor, Critic
 from torcsrl.evaluation.evaluation_stats import EpisodeStats, EvaluationStats
-from torcsrl.buffers.replay_buffer import ReplayBuffer
+from torcsrl.buffers.replay_buffer import ReplayAugmentation, ReplayBuffer
 from torcsrl.buffers.rollout_buffer import RolloutBuffer
 
 
@@ -69,6 +69,7 @@ class RLAlgorithm(ABC):
         self.gamma = gamma
         self.tau_polyak = tau_polyak
         self.save_every = save_every
+        self.run_suffix = ""
         self.eval_every = eval_every 
         self.verbose = verbose
         
@@ -226,7 +227,7 @@ class RLAlgorithm(ABC):
 
     def run_dir(self) -> str:
         algo_name = self.__class__.__name__.lower()
-        run_dir = os.path.join("runs", algo_name, self._run_name(algo_name))
+        run_dir = os.path.join("runs", algo_name, self._run_name(algo_name) + self.run_suffix)
         os.makedirs(run_dir, exist_ok=True)
         return run_dir
 
@@ -261,6 +262,7 @@ class OffPolicyAlgorithm(RLAlgorithm, ABC):
 
     # Std of the Gaussian noise on tita actions (warmup="expert_noisy")
     EXPERT_NOISE = 0.2
+    replay_buffer_cls = ReplayBuffer
 
     def __init__(
         self,
@@ -275,6 +277,7 @@ class OffPolicyAlgorithm(RLAlgorithm, ABC):
         batch_size: int,
         gradient_steps: int,
         warmup: str = "random",
+        augmentation: ReplayAugmentation | None = None,
         save_every: int,
         eval_every: int,
         verbose: bool = True,
@@ -302,12 +305,16 @@ class OffPolicyAlgorithm(RLAlgorithm, ABC):
         self.batch_size = batch_size
         self.gradient_steps = gradient_steps
 
-        self.replay_buffer = ReplayBuffer(
+        if augmentation is not None:
+            self.run_suffix = f"-{getattr(augmentation, 'name', 'augmented')}"
+
+        self.replay_buffer = self.replay_buffer_cls(
             obs_dim=self.obs_dim,
             action_dim=self.action_dim,
             capacity=buffer_size,
             batch_size=batch_size,
             device=device,
+            augmentation=augmentation,
         )
 
     def collect_rollouts(self, on_transition: Callable[..., None] | None = None) -> tuple[np.ndarray, Dict[str, Any]]:

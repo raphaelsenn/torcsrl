@@ -11,6 +11,7 @@ import numpy as np
 
 from torcsrl.buffers.n_step.replay_buffer import NStepReplayBuffer
 from torcsrl.algorithms.base import OffPolicyAlgorithm
+from torcsrl.buffers.replay_buffer import ReplayAugmentation
 from torcsrl.models.sac_networks import ActorMLP, CriticMLP
 
 
@@ -23,6 +24,8 @@ class NStepSAC(OffPolicyAlgorithm):
     Soft Actor-Critic Algorithms and Applications, Haarnoja et al., 2018
     https://arxiv.org/abs/1812.05905
     """
+    replay_buffer_cls = NStepReplayBuffer
+
     def __init__(
         self,
         train_env: gym.Env,
@@ -38,6 +41,7 @@ class NStepSAC(OffPolicyAlgorithm):
         buffer_size: int = 1_000_000,
         buffer_start_size: int = 10_000,
         warmup: str = "random",
+        augmentation: ReplayAugmentation | None = None,
         batch_size: int = 256,
         gradient_steps: int = 1,
         target_update_interval: int = 1,
@@ -56,6 +60,7 @@ class NStepSAC(OffPolicyAlgorithm):
             buffer_size=buffer_size,
             buffer_start_size=buffer_start_size,
             warmup=warmup,
+            augmentation=augmentation,
             batch_size=batch_size,
             gradient_steps=gradient_steps,
             save_every=save_every,
@@ -70,14 +75,6 @@ class NStepSAC(OffPolicyAlgorithm):
         self.lr_alpha = lr_alpha
         self.n_steps = n_steps
         self.target_update_interval = target_update_interval
-
-        self.replay_buffer = NStepReplayBuffer(
-            obs_dim=self.obs_dim,
-            action_dim=self.action_dim,
-            capacity=buffer_size,
-            batch_size=batch_size,
-            device=device,
-        )
 
         self.actor = ActorMLP(self.obs_dim, self.action_space, **ac_kwargs).to(self.device)
         # NOTE: SAC does not have an actor target network like DDPG or TD3
