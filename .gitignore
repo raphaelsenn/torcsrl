@@ -220,9 +220,8 @@ __marimo__/
 .streamlit/secrets.toml
 .vscode
 
-*.csv
 *.pt
-checkpoints
+runs/
 test.py
 plots_test.ipynb
 test2.py

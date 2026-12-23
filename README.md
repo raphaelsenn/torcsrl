@@ -139,11 +139,6 @@ and validated on 6 held-out tracks
 
 <p align="center"> <em>Figure 4: Share of evaluations that completed a lap. </em> </p>
 
-<p align="center">
-  <img src="./assets/curves_distance_raced.png">
-</p>
-
-<p align="center"> <em>Figure 5: Distance raced per evaluation. </em> </p>
 
 ### TODO: Detailed Analysis is COMMING SOON
 
