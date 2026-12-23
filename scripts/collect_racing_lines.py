@@ -23,9 +23,9 @@ def record(track: TrackSpec, laps: int, port: int) -> list[tuple[float, float, f
     """Let tita drive `laps` laps and return (x, y, distFromStart) of every step, or None if tita keeps failing."""
     env = TorcsEnv(port=port, track=track, laps=laps + 1, observation_noise=0.0, max_steps=10**9, truncate_on_lap=False)
     rows, completed, failures = [], 0, 0
-    _, info = env.reset(seed=0)
+    obs, info = env.reset(seed=10_000)
     while completed < laps and failures <= MAX_FAILURES:
-        _, _, _, _, info = env.step(info["expert_action"])
+        obs, reward, terminated, truncated, info = env.step(info["expert_action"])
         if info["end_reason"] is not None:  # no lap or step limit, so this is a failure
             failures += 1
             print(f"  tita {info['end_reason']}, restarting")
