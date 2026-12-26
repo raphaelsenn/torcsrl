@@ -10,6 +10,13 @@ from gym_torcs.constants import MAX_SPEED, MIN_SPEED, OFF_TRACK_LIMIT, STALL_GRA
 from gym_torcs.core.client import Action, Sensors
 
 
+# Stock SCR car (car1-trb1), from the 2→1 shift through 6→5.
+# The closer ratios in the high gears let us downshift sooner without over-revving.
+DOWNSHIFT_RPM = (3500, 3500, 5500, 6000, 6200)
+UPSHIFT_RPM = 8500
+SHIFT_MARGIN_KMH = 10
+
+
 def racing_line_offset(s: Sensors) -> float:
     """Signed distance from tita's racing line, in track widths (trackPos spans 2 per width)."""
     return (s["trackPos"] - s["titaLineTrackPos"]) / 2.0
@@ -54,15 +61,30 @@ def command(steer: float, throttle: float, prev: Sensors) -> Action:
         steer=steer,
         accel=max(throttle, 0.0),
         brake=max(-throttle, 0.0),
-        gear=shift_gear(int(prev["gear"]), prev["rpm"]),
+        gear=shift_gear(
+            int(prev["gear"]), prev["rpm"], prev.get("speedX"), steer=steer, throttle=throttle
+        ),
     )
 
 
-def shift_gear(gear: int, rpm: float) -> int:
+def shift_gear(
+    gear: int, rpm: float, speed_kmh: float | None = None, *, steer: float = 0.0, throttle: float = 1.0
+) -> int:
+    """Shift one gear at a time, checking road speed against wheelspin and lockup."""
     if gear < 1:
         return 1
-    if rpm > 8000.0 and gear < 6:
-        return gear + 1
-    if rpm < 3500.0 and gear > 1:
-        return gear - 1
+    if gear > 6:
+        return 6
+
+    # Near full throttle in a tight turn, favor second to limit rear wheelspin.
+    first_shift = 35 if throttle >= 0.98 and abs(steer) >= 0.5 else 55
+    min_upshift_kmh = (first_shift, 100, 145, 190, 230)
+    if gear < 6 and throttle >= 0 and rpm > UPSHIFT_RPM:
+        if speed_kmh is None or speed_kmh >= min_upshift_kmh[gear - 1]:
+            return gear + 1
+
+    # Leave a speed gap so a momentary RPM dip cannot undo the last upshift.
+    if gear > 1 and rpm < DOWNSHIFT_RPM[gear - 2]:
+        if speed_kmh is None or speed_kmh < min_upshift_kmh[gear - 2] - SHIFT_MARGIN_KMH:
+            return gear - 1
     return gear
