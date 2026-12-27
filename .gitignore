@@ -221,7 +221,6 @@ __marimo__/
 .vscode
 
 *.pt
-runs/
 test.py
 plots_test.ipynb
 test2.py
@@ -238,3 +237,7 @@ main2.py
 collect1.py
 query1.py
 plots2.ipynb
+*.mp4
+*.txt
+torcs_intro.py
+train_live.py
